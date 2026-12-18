@@ -118,12 +118,34 @@ export function isManagedClone(dir: string) {
 
 // Refuse a managed clone whose local config holds keys outside CLONE_CONFIG.
 // Owner checkouts (workspace_exact) keep the owner's config as is.
-function checkCloneConfig(clone: string) {
-  const bad = gitRun(clone, ['config', '--local', '--name-only', '--list'])
+function checkCloneConfig(repo: string, label = 'clone') {
+  const bad = gitRun(repo, ['config', '--local', '--name-only', '--list'])
     .split('\n')
     .filter(Boolean)
     .find((k) => !CLONE_CONFIG.test(k))
-  if (bad) throw Error('Untrusted clone config: ' + bad)
+  if (bad) throw Error(`Untrusted ${label} config: ${bad}`)
+}
+
+// The persistent bare mirror beside the clone. It lies outside the task
+// workspace, so file tools cannot reach it; it is created atomically and its
+// config is checked like the clone's before every use.
+function openMirror(parent: string) {
+  const mirror = join(parent, 'mirror.git')
+  if (!existsSync(mirror)) {
+    const tmp = mkdtempSync(join(parent, 'mirror-'))
+    try {
+      gitRun(parent, ['init', '-q', '--bare', '--', tmp])
+      renameSync(tmp, mirror)
+    } catch (e) {
+      rmSync(tmp, { recursive: true, force: true })
+      if (!existsSync(mirror)) throw e
+    }
+  }
+  if (!lstatSync(mirror).isDirectory()) throw Error('Invalid mirror')
+  if (gitText(mirror, ['rev-parse', '--is-bare-repository']) !== 'true')
+    throw Error('Invalid mirror')
+  checkCloneConfig(mirror, 'mirror')
+  return mirror
 }
 
 // Bring an existing managed clone up to date for a new task: fetch, then
@@ -155,9 +177,9 @@ export function syncClone(clone: string): string {
 }
 
 // Update refs/remotes/origin/* of the managed clone from the project's origin.
-// The origin is fetched into a fresh bare repository that has no workspace
-// config, and the clone then takes the refs from that local path. The working
-// tree and local branches are left untouched.
+// The origin is fetched into the persistent bare mirror, which carries no
+// workspace config, and the clone then takes the refs from that local path.
+// The working tree and local branches are left untouched.
 export function gitFetch(clone: string) {
   const parent = dirname(clone)
   if (!isManagedClone(clone))
@@ -168,27 +190,22 @@ export function gitFetch(clone: string) {
   checkCloneConfig(clone)
   if (gitText(clone, ['config', '--local', 'remote.origin.url']) !== source)
     throw Error('Checkout origin mismatch')
-  const mirror = mkdtempSync(join(parent, 'fetch-'))
-  try {
-    gitRun(parent, ['init', '-q', '--bare', '--', mirror])
-    const output = gitRun(mirror, [
+  const mirror = openMirror(parent)
+  const output = gitRun(mirror, [
+    ...FETCH_CONFIG,
+    'fetch', '--no-tags', '--prune', '--',
+    source, '+refs/heads/*:refs/remotes/origin/*',
+  ])
+  gitRun(
+    clone,
+    [
       ...FETCH_CONFIG,
-      'fetch', '--no-tags', '--prune', '--',
-      source, '+refs/heads/*:refs/remotes/origin/*',
-    ])
-    gitRun(
-      clone,
-      [
-        ...FETCH_CONFIG,
-        'fetch', '--no-tags', '--prune', '--no-write-fetch-head', '--',
-        mirror, '+refs/remotes/origin/*:refs/remotes/origin/*',
-      ],
-      { GIT_PROTOCOL_FROM_USER: '0' },
-    )
-    return { action: 'fetch' as const, output: clip(output) }
-  } finally {
-    rmSync(mirror, { recursive: true, force: true })
-  }
+      'fetch', '--no-tags', '--prune', '--no-write-fetch-head', '--',
+      mirror, '+refs/remotes/origin/*:refs/remotes/origin/*',
+    ],
+    { GIT_PROTOCOL_FROM_USER: '0' },
+  )
+  return { action: 'fetch' as const, output: clip(output) }
 }
 
 const RESTRICTED_NAME =

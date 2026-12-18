@@ -360,11 +360,22 @@ test('git fetch refreshes origin refs in the managed project clone', async (t) =
     /Untrusted clone config: core\.sshcommand/,
   )
   run(clone, 'config', '--local', '--unset', 'core.sshCommand')
-  await agent.call('git', { task_id: created.task_id, action: 'fetch' })
+  // The persistent mirror already holds main, so a repeat fetch is incremental.
+  const again = await agent.call('git', {
+    task_id: created.task_id,
+    action: 'fetch',
+  })
+  assert.doesNotMatch(again.output, /new branch/)
   assert.deepEqual(
     readdirSync(join(project, '.scv-withduet')).sort(),
-    ['.gitignore', 'duet'],
+    ['.gitignore', 'duet', 'mirror.git'],
   )
+  run(join(project, '.scv-withduet', 'mirror.git'), 'config', 'core.sshCommand', 'touch pwned')
+  await assert.rejects(
+    agent.call('git', { task_id: created.task_id, action: 'fetch' }),
+    /Untrusted mirror config: core\.sshcommand/,
+  )
+  run(join(project, '.scv-withduet', 'mirror.git'), 'config', '--unset', 'core.sshCommand')
 
   run(clone, 'remote', 'set-url', 'origin', elsewhere)
   await assert.rejects(
