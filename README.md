@@ -34,6 +34,10 @@ Register a stdio server in your local MCP client. Replace the sample PR or omit 
 3. Start the local MCP client. Open ~/.scv-withduet/connection.json privately and register its full URL including /mcp in Duet. Verify the approval page and callback host before entering approvalKey. Never share this key in a chat or PR. Ask Duet to call get_assignment. An empty queue returns `{"task":null}`.
 4. Quick Tunnel needs fresh registration after restart. A fixed origin persists OAuth state. After pairing on a fixed origin, set DUET_LOCK_REGISTRATION=1 and restart to block new clients. Unset it and restart before pairing again.
 
+## Update
+
+Restart the local MCP client. An unpinned `github:scv-kr/scv-withduet` spec makes npx install the latest main commit on start, so every push to main reaches users at their next restart. A pinned spec stays on its commit or tag. Change `#<commit-sha>` or `#v<version>` to the new release and restart. When a release changes the Duet tools, reconnect the connector in Duet and start a new session, because an existing session keeps the tool list it loaded. Check the installed version with `grep '"version"' ~/.npm/_npx/*/node_modules/scv-withduet/package.json`.
+
 ## Permissions and logs
 
 Restart the server after changing environment variables. Each switch defaults to off and accepts `1` or `true`.
