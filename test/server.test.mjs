@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -53,13 +54,14 @@ test(
       '#!/bin/sh\necho https://demo.trycloudflare.com >&2\nexec /bin/sleep 10\n',
       { mode: 0o700 },
     )
-    const child = spawn(process.execPath, ['dist/index.js'], {
+    const workspace = join(dir, 'project')
+    mkdirSync(workspace)
+    const child = spawn(process.execPath, [join(process.cwd(), 'dist/index.js')], {
+      cwd: workspace,
       env: { HOME: dir, PATH: dir, DUET_LOCAL_PORT: '0' },
       stdio: ['pipe', 'pipe', 'inherit'],
     })
     t.after(() => child.kill())
-    const workspace = join(dir, 'project')
-    mkdirSync(workspace)
     await checkContract(child, workspace)
     const connection = JSON.parse(
       readFileSync(join(dir, '.scv-withduet/connection.json')),
@@ -147,38 +149,38 @@ test('clone from local origin, wake race never reopens cancellation', async (t) 
         deliver = r
       }),
   )
-  const { task } = tasks.create(dir, false, 'edit', 'test')
+  const { task } = await tasks.create(dir, false, 'edit', 'test')
   assert.notEqual(task.workspace, dir)
   tasks.cancel(task.id)
   deliver()
   await new Promise(setImmediate)
   assert.equal(tasks.get(task.id).state, 'cancelled')
 })
-test('task_create explains bad workspaces and leaves no partial checkout', (t) => {
+test('task_create explains bad workspaces and leaves no partial checkout', async (t) => {
   const dir = scratch(t)
   const tasks = new Tasks(':memory:')
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'pipe' })
   const missing = join(dir, 'missing')
-  assert.throws(
+  await assert.rejects(
     () => tasks.create(missing, false, 'review', 'x'),
     { message: 'Workspace does not exist: ' + missing },
   )
   const file = join(dir, 'file.txt')
   writeFileSync(file, 'x')
-  assert.throws(
+  await assert.rejects(
     () => tasks.create(file, false, 'review', 'x'),
     { message: 'Workspace is not a directory: ' + file },
   )
   const plain = join(dir, 'plain')
   mkdirSync(plain)
-  assert.throws(
+  await assert.rejects(
     () => tasks.create(plain, false, 'review', 'x'),
     { message: 'Not a Git working tree: ' + plain },
   )
   const noOrigin = join(dir, 'no-origin')
   mkdirSync(noOrigin)
   git(noOrigin, 'init', '-q')
-  assert.throws(
+  await assert.rejects(
     () => tasks.create(noOrigin, false, 'review', 'x'),
     {
       message:
@@ -191,7 +193,7 @@ test('task_create explains bad workspaces and leaves no partial checkout', (t) =
   mkdirSync(broken)
   git(broken, 'init', '-q')
   git(broken, 'remote', 'add', 'origin', join(dir, 'gone.git'))
-  assert.throws(
+  await assert.rejects(
     () => tasks.create(broken, false, 'review', 'x'),
     /^Error: git clone failed for .*gone\.git: fatal: /,
   )
@@ -292,7 +294,10 @@ test(
     const dir = scratch(t)
     const emptyBin = join(dir, 'empty-bin')
     mkdirSync(emptyBin)
-    const child = spawn(process.execPath, ['dist/index.js'], {
+    const workspace = join(dir, 'project')
+    mkdirSync(workspace)
+    const child = spawn(process.execPath, [join(process.cwd(), 'dist/index.js')], {
+      cwd: workspace,
       env: {
         HOME: dir,
         PATH: emptyBin,
@@ -302,8 +307,6 @@ test(
       stdio: ['pipe', 'pipe', 'inherit'],
     })
     t.after(() => child.kill())
-    const workspace = join(dir, 'project')
-    mkdirSync(workspace)
     await checkContract(child, workspace)
     const connection = JSON.parse(
       readFileSync(join(dir, '.scv-withduet/connection.json')),
@@ -621,13 +624,13 @@ test(
   },
 )
 
-test('a stale writer cannot reopen a cancelled task', (t) => {
+test('a stale writer cannot reopen a cancelled task', async (t) => {
   const dir = scratch(t)
   const file = join(dir, 'tasks.sqlite')
   const tasks = new Tasks(file)
   const other = new Tasks(file)
-  const id = tasks.create(dir, true, 'review', 'test').task_id
-  const stale = tasks.claim().task
+  const id = (await tasks.create(dir, true, 'review', 'test')).task_id
+  const stale = (await tasks.claim()).task
   other.cancel(id)
   assert.throws(() => tasks.message(stale, 'owner', 'late'), /Task changed/)
   assert.equal(tasks.get(id).state, 'cancelled')
@@ -638,7 +641,7 @@ test('task_wait skips unchanged jobs and notices another writer', async (t) => {
   const file = join(dir, 'tasks.sqlite')
   const tasks = new Tasks(file)
   const other = new Tasks(file)
-  const id = tasks.create(dir, true, 'review', 'wait').task_id
+  const id = (await tasks.create(dir, true, 'review', 'wait')).task_id
   const reads = t.mock.method(tasks, 'status' in tasks ? 'status' : 'get')
   const [a, b] = InMemoryTransport.createLinkedPair()
   const client = new Client({ name: 'test', version: '1' })
@@ -693,10 +696,10 @@ test('compact task_get avoids duplicate fields and pages updates without gaps', 
   const dir = scratch(t)
   const tasks = new Tasks(':memory:')
   const call = await connect(t, developer(tasks))
-  const first = tasks.create(dir, true, 'review', 'old')
+  const first = await tasks.create(dir, true, 'review', 'old')
   tasks.cancel(first.task_id)
-  const id = tasks.create(dir, true, 'review', '작업'.repeat(2000)).task_id
-  const job = tasks.claim().task
+  const id = (await tasks.create(dir, true, 'review', '작업'.repeat(2000))).task_id
+  const job = (await tasks.claim()).task
   for (let i = 1; i <= 33; i++) tasks.message(job, 'owner', '한글 ' + i)
   const full = await call('task_get', { id })
   const page = await call('task_get', { id, compact: true })
@@ -721,7 +724,7 @@ test('wake metrics distinguish delivery, five minutes unclaimed and acceptance',
   const dir = scratch(t)
   const tasks = new Tasks(':memory:', async () => {})
   const call = await connect(t, developer(tasks))
-  const { task_id: id } = tasks.create(dir, true, 'review', 'work')
+  const { task_id: id } = await tasks.create(dir, true, 'review', 'work')
   await tasks.drain()
   const delivered = tasks.get(id)
   assert.ok(delivered.wake_requested_at)
@@ -734,7 +737,7 @@ test('wake metrics distinguish delivery, five minutes unclaimed and acceptance',
   assert.equal(list.tasks[0].stale_wake, true)
   assert.equal(list.tasks[0].unclaimed_secs, 300)
   clock.mock.restore()
-  tasks.claim()
+  await tasks.claim()
   const accepted = await call('task_get', { id, compact: true })
   assert.ok(accepted.task.accepted_at)
   assert.ok(accepted.task.delivery_to_claim_ms >= 0)
@@ -811,7 +814,7 @@ test('migration replaces legacy indexes atomically and announces tool changes on
   db.prepare('UPDATE tasks SET data=?').run(JSON.stringify(job))
   const tasks = new Tasks(file)
   assert.deepEqual(tasks.get(job.id), job)
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2)
   assert.equal(db.prepare('SELECT count(*) AS n FROM task_messages').get().n, 1)
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
   assert.equal(tasks.toolsChanged(), true)
@@ -820,13 +823,13 @@ test('migration replaces legacy indexes atomically and announces tool changes on
   db.close()
 })
 
-test('two writers append in order and stale completion cannot discard new messages', (t) => {
+test('two writers append in order and stale completion cannot discard new messages', async (t) => {
   const dir = scratch(t)
   const file = join(dir, 'tasks.sqlite')
   const a = new Tasks(file)
   const b = new Tasks(file)
-  const id = a.create(dir, true, 'review', 'test').task_id
-  a.claim()
+  const id = (await a.create(dir, true, 'review', 'test')).task_id
+  await a.claim()
   const first = a.get(id)
   const second = b.get(id)
   assert.equal(a.message(first, 'owner', 'one'), 1)
@@ -873,4 +876,226 @@ test('compact actions, unread resume and bounded change pages preserve defaults'
     assert.ok(lines.length <= full.activity.lines.length)
   } while (true)
   assert.deepEqual(lines, full.activity.lines)
+})
+
+test('contended SQLite writes yield and append exactly once', async t => {
+  const dir = scratch(t)
+  const file = join(dir, 'tasks.sqlite')
+  const tasks = new Tasks(file)
+  const id = (await tasks.create(dir, true, 'review', 'lock')).task_id
+  await tasks.claim()
+  const call = await connect(t, developer(tasks))
+  const blocker = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { DatabaseSync } from 'node:sqlite'
+    const db = new DatabaseSync(process.argv[1])
+    db.exec('BEGIN IMMEDIATE')
+    console.log('locked')
+    setTimeout(() => db.exec('ROLLBACK'), 600)
+  `, file])
+  t.after(() => blocker.kill())
+  await once(blocker.stdout, 'data')
+  const sending = call('task_send', { id, text: 'exactly once' })
+  const first = await Promise.race([
+    sending.then(() => 'write'),
+    new Promise(resolve => setTimeout(() => resolve('timer'), 50)),
+  ])
+  assert.equal((await sending).seq, 1)
+  assert.equal(first, 'timer')
+  assert.deepEqual(tasks.get(id).messages.map(m => m.text), ['exactly once'])
+})
+
+test('two project CLIs isolate tasks and rules while Duet claims one queue', { timeout: 15000 }, async t => {
+  const home = scratch(t)
+  const a = join(home, 'alpha')
+  const b = join(home, 'alpha-other')
+  const sub = join(a, 'sub')
+  mkdirSync(sub, { recursive: true })
+  mkdirSync(b)
+  execFileSync('git', ['init', '-q'], { cwd: a })
+  const bin = join(process.cwd(), 'dist/index.js')
+  const env = { HOME: home, PATH: '/usr/bin:/bin', DUET_LOCAL_PORT: '0', DUET_PUBLIC_ORIGIN: 'https://example.invalid' }
+  const cli = (cwd, ...args) => execFileSync(process.execPath, [bin, ...args], { cwd, env, encoding: 'utf8' })
+  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js')
+  async function open(cwd) {
+    const client = new Client({name: 'project', version: '1'})
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [bin], cwd, env, stderr: 'pipe' }))
+    t.after(() => client.close())
+    return async (name, args = {}) => {
+      const r = await client.callTool({ name, arguments: args })
+      if (r.isError) throw Error(r.content[0].text)
+      return r.structuredContent
+    }
+  }
+  const [left, right] = await Promise.all([open(sub), open(b)])
+  const create = (call, workspace) => call('task_create', {
+    assistant: 'duet', workspace, workspace_exact: true, kind: 'review', instructions: workspace,
+  })
+  const first = await create(left, a)
+  const second = await create(right, b)
+  const id = first.task_id
+  assert.deepEqual((await left('task_list')).tasks.map(x => x.id), [id])
+  assert.deepEqual((await right('task_list', {summary:true})).tasks.map(x => x.id), [second.task_id])
+  for (const [name, args] of [
+    ['task_get', { id }], ['task_get', { id, updates_only: true }],
+    ['task_cancel', { id }], ['task_wake', { id }], ['task_send', { id, text: 'no' }],
+    ['session', { action: 'close', id }],
+  ]) await assert.rejects(right(name, args), /Unknown task/)
+  await assert.rejects(create(right, a), /project/)
+  assert.match(cli(a, 'task', 'list'), new RegExp(id))
+  assert.doesNotMatch(cli(b, 'task', 'list'), new RegExp(id))
+  cli(a, 'rules', 'set', '--text', 'A', '--branch', 'alpha')
+  cli(b, 'rules', 'set', '--text', 'B')
+  assert.deepEqual(JSON.parse(cli(sub, 'rules', 'show')), {text:'A', branch:'alpha'})
+  assert.deepEqual(JSON.parse(cli(b, 'rules', 'show')), {text:'B', branch:null})
+  const queue = new Tasks(join(home, '.scv-withduet', 'tasks.sqlite'))
+  const agent = await connect(t, remote(queue))
+  assert.equal((await agent('get_assignment')).rules.text, 'A')
+  assert.equal((await agent('get_assignment')).task.id, id)
+  await assert.rejects(right('task_send', {id, text:'no'}), /Unknown task/)
+  await left('task_cancel', {id})
+  const next = await agent('get_assignment')
+  assert.equal(next.task.id, second.task_id)
+  assert.equal(next.rules.text, 'B')
+  const result = await agent('submit_result', { task_id: second.task_id, summary: 'done' })
+  assert.equal(result.branch_warning, undefined)
+  assert.equal((await right('task_get', { id: second.task_id })).state, 'completed')
+  await assert.rejects(left('task_get', { id: second.task_id }), /Unknown task/)
+})
+
+test('v1 project backfill preserves history and keeps global rules dormant', async t => {
+  const home = scratch(t)
+  const file = join(home, 'tasks.sqlite')
+  const a = join(home, 'a')
+  const b = join(home, 'b')
+  const sub = join(a, 'sub')
+  const managed = join(b, '.scv-withduet', 'duet')
+  mkdirSync(sub, { recursive: true })
+  mkdirSync(managed, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: a })
+  const db = new DatabaseSync(file)
+  db.exec(`
+    CREATE TABLE tasks(id TEXT PRIMARY KEY,data TEXT NOT NULL,state TEXT NOT NULL,summary TEXT);
+    CREATE TABLE rules(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+    INSERT INTO rules VALUES('text','legacy');
+    CREATE TABLE task_activity(task TEXT, end_byte INTEGER, line TEXT);
+    CREATE TABLE task_messages(task TEXT, seq INTEGER, data TEXT);
+    PRAGMA user_version=1;
+  `)
+  for (const [id, workspace] of [['first', sub], ['second', managed]]) {
+    const job = { id, workspace, state: 'created', instructions: id }
+    db.prepare('INSERT INTO tasks VALUES (?,?,?,?)').run(id, JSON.stringify(job), job.state, JSON.stringify(job))
+  }
+  const [left, right] = await Promise.all([Tasks.open(file, a), Tasks.open(file, b)])
+  assert.deepEqual(left.list().map(t => t.id), ['first'])
+  assert.deepEqual(right.list().map(t => t.id), ['second'])
+  assert.throws(() => right.status('first'), /Unknown task/)
+  assert.equal(left.getRules().text, null)
+  assert.equal(right.getRules().text, null)
+  left.setRules({text:'new'})
+  assert.equal(right.getRules().text, null)
+  assert.equal(db.prepare('SELECT value FROM rules').get().value, 'legacy')
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
+  db.close()
+})
+
+test('queue metrics expose position without other project details and warn after 15 minutes', async t => {
+  const dir = scratch(t)
+  const file = join(dir, 'tasks.sqlite')
+  const a = join(dir, 'alpha')
+  const b = join(dir, 'beta')
+  mkdirSync(a)
+  mkdirSync(b)
+  const left = await Tasks.open(file, a)
+  const right = await Tasks.open(file, b)
+  const first = await left.create(a, true, 'review', 'private')
+  const second = await right.create(b, true, 'review', 'later')
+  const queue = new Tasks(file)
+  await queue.claim()
+  const at = Date.parse(left.info(first.task_id).updated_at)
+  const clock = t.mock.method(Date, 'now', () => at + 899999)
+  assert.equal(left.updates(first.task_id).task.stalled, false)
+  clock.mock.mockImplementation(() => at + 900000)
+  assert.equal(left.list('active', 1, true)[0].stalled, true)
+  const page = right.updates(second.task_id)
+  assert.equal(page.task.queue_position, 2)
+  assert.equal(page.task.waiting_reason, 'assistant_busy')
+  assert.ok(page.task.waiting_secs >= 0)
+  assert.ok(!JSON.stringify(page).includes(first.task_id))
+  assert.ok(!JSON.stringify(page).includes(a))
+  assert.equal(left.info(first.task_id).state, 'accepted')
+  left.cancel(first.task_id)
+  assert.equal(right.list()[0].queue_position, 1)
+})
+
+test('project move restores accepted work, rules and checks without merging existing projects', async t => {
+  const home = scratch(t)
+  const old = join(home,'before')
+  const current = join(home,'after')
+  const conflict = join(home,'conflict')
+  mkdirSync(old)
+  mkdirSync(conflict)
+  const bin = join(process.cwd(), 'dist/index.js')
+  const cli = (cwd, ...args) => execFileSync(process.execPath,[bin,...args],{
+    cwd, encoding:'utf8', env:{HOME:home,PATH:'/usr/bin:/bin'},stdio:'pipe',
+  })
+  cli(old,'rules','set','--text','keep')
+  cli(old,'check','set','--workspace',old,'--name','test','--','echo','ok')
+  const file = join(home,'.scv-withduet/tasks.sqlite')
+  const tasks = await Tasks.open(file,old)
+  const id = (await tasks.create(old,true,'edit','move')).task_id
+  const queue = new Tasks(file)
+  await queue.claim()
+  cli(conflict,'rules','set','--text','existing')
+  assert.throws(() => cli(conflict,'project','move','--from',old), /exists/)
+  renameSync(old,current)
+  assert.throws(() => cli(conflict,'project','move','--from',old), /conflict/i)
+  const moved = JSON.parse(cli(current,'project','move','--from',old))
+  assert.equal(moved.tasks,1)
+  assert.equal(JSON.parse(cli(current,'rules','show')).text,'keep')
+  const resumed = await queue.claim()
+  assert.equal(resumed.task.workspace,current)
+  assert.equal(resumed.task.id,id)
+  assert.deepEqual(resumed.checks,['test'])
+  assert.equal(resumed.rules.text,'keep')
+  assert.equal(JSON.parse(cli(current,'task','cancel',id)).state,'cancelled')
+  assert.throws(() => tasks.get(id), /Unknown task/)
+})
+
+test('successful remote reads clear idle warnings without adding history', async t => {
+  const dir = scratch(t)
+  const tasks = new Tasks(':memory:')
+  const {task_id} = await tasks.create(dir, true, 'review', 'inspect')
+  const agent = await connect(t, remote(tasks))
+  await agent('get_assignment')
+  const job = tasks.get(task_id)
+  const later = Date.parse(job.updated_at) + 910000
+  t.mock.method(Date, 'now', () => later)
+  assert.equal(tasks.updates(task_id).task.stalled, true)
+  await agent('list_dir', {task_id})
+  assert.equal(tasks.updates(task_id).task.stalled, false)
+  assert.deepEqual(tasks.get(task_id).activity, job.activity)
+})
+
+test('moving a project keeps nested repository checks with their own project', async t => {
+  const dir = scratch(t)
+  const file = join(dir, 'tasks.sqlite')
+  const old = join(dir, 'before')
+  const target = join(dir, 'after')
+  const sub = join(old, 'sub')
+  for (const path of [old, sub]) {
+    mkdirSync(path)
+    execFileSync('git', ['init', '-q'], { cwd: path })
+  }
+  const parent = await Tasks.open(file, old)
+  const nested = await Tasks.open(file, sub)
+  parent.setCheck(old, 'parent', ['echo'])
+  nested.setCheck(sub, 'nested', ['echo'])
+  nested.setRules({text:'nested'})
+  renameSync(old, target)
+  const moved = await Tasks.open(file, target)
+  assert.equal((await moved.moveProject(old)).checks, 1)
+  assert.equal(nested.listChecks(sub)[0].name, 'nested')
+  const child = await Tasks.open(file, join(target,'sub'))
+  assert.equal((await child.moveProject(sub)).checks, 1)
+  assert.equal(child.getRules().text, 'nested')
 })

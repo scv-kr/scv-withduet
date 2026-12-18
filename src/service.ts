@@ -136,7 +136,7 @@ export async function serve(dir: string) {
   const stale = lstatSync(path, { throwIfNoEntry: false })
   if (stale?.isSocket()) rmSync(path)
   else if (stale) throw Error('Unexpected file at service socket path')
-  const tasks = new Tasks(join(dir, 'tasks.sqlite'))
+  const tasks = await Tasks.open(join(dir, 'tasks.sqlite'))
   const controller = new AbortController()
   const listener = createServer()
   const config = join(dir, 'connection.json')
@@ -205,6 +205,7 @@ export async function serve(dir: string) {
       fixed ? join(dir, 'oauth.json') : undefined,
       {
         ...permissions,
+        signal: controller.signal,
         onAudit: announce,
       },
     )

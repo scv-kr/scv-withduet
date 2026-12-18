@@ -6,9 +6,10 @@ import { once } from 'node:events'
 import { attach, serve } from './service.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { runCli, setupGuide, usage } from './cli.js'
+import { projectRoot } from './workspace.js'
 import { github } from './github.js'
 import { developer } from './mcp.js'
-import { Tasks } from './tasks.js'
+import { retryBusy, Tasks } from './tasks.js'
 
 const args = process.argv.slice(2)
 if (args.length === 1 && ['setup', 'help', '--help', '-h'].includes(args[0])) {
@@ -33,7 +34,9 @@ if (args.length === 1 && ['setup', 'help', '--help', '-h'].includes(args[0])) {
   } else await start(dir)
 }
 async function start(dir: string) {
-  const tasks = new Tasks(join(dir, 'tasks.sqlite'), github(dir))
+  const notify = github(dir)
+  const project = await projectRoot()
+  const tasks = await Tasks.open(join(dir, 'tasks.sqlite'), project, notify)
   const local = developer(tasks)
   const controller = new AbortController()
   let lease: Awaited<ReturnType<typeof attach>> | undefined
@@ -63,7 +66,7 @@ async function start(dir: string) {
   try {
     lease = await attach(dir, controller.signal, stop)
     await local.connect(new StdioServerTransport())
-    if (tasks.toolsChanged())
+    if (await retryBusy(() => tasks.toolsChanged(), controller.signal))
       console.error('Duet MCP tools changed. Reconnect the Duet connector and start a new session.')
   } catch (e) {
     await stop(e as Error)

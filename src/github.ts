@@ -1,3 +1,4 @@
+import { retryBusy } from './tasks.js'
 import { execFile } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { accessSync, constants, realpathSync } from 'node:fs'
@@ -26,7 +27,7 @@ export function github(dir: string, target = process.env.DUET_WAKE_PR?.trim()) {
   const gh = executable()
   const key = target.toLowerCase()
   const db = new DatabaseSync(join(dir, 'wake.sqlite'))
-  db.exec('PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS attempts(target TEXT PRIMARY KEY, at INTEGER)')
+  db.exec('PRAGMA busy_timeout=0')
   const limited = Error('GitHub rate limit')
   function run(signal: AbortSignal | undefined, args: string[], input?: string) {
     return new Promise<string>((accept, reject) => {
@@ -47,6 +48,7 @@ export function github(dir: string, target = process.env.DUET_WAKE_PR?.trim()) {
   }
 
   async function post(signal?: AbortSignal) {
+    await retryBusy(() => db.exec('CREATE TABLE IF NOT EXISTS attempts(target TEXT PRIMARY KEY, at INTEGER)'), signal)
     await run(signal, ['auth', 'status', '--hostname', 'github.com'])
     let retried = false
     for (;;) {
@@ -54,10 +56,10 @@ export function github(dir: string, target = process.env.DUET_WAKE_PR?.trim()) {
         '--jq', '{state:.state,private:.base.repo.private,name:.base.repo.full_name}']))
       if (pr.state !== 'open' || pr.private !== true || pr.name?.toLowerCase() !== repo.toLowerCase())
         throw Error('Expected an open PR in the configured private repository')
-      const reserve = db.prepare(`INSERT INTO attempts VALUES (?,?)
-        ON CONFLICT(target) DO UPDATE SET at=excluded.at WHERE attempts.at <= excluded.at-15000`)
-      if (!reserve.run(key, Date.now()).changes) {
-        const row = db.prepare('SELECT at FROM attempts WHERE target=?').get(key)
+      const reserved = await retryBusy(() => db.prepare(`INSERT INTO attempts VALUES (?,?)
+        ON CONFLICT(target) DO UPDATE SET at=excluded.at WHERE attempts.at <= excluded.at-15000`).run(key, Date.now()), signal)
+      if (!reserved.changes) {
+        const row = await retryBusy(() => db.prepare('SELECT at FROM attempts WHERE target=?').get(key), signal)
         await delay(Math.max(1, Number(row?.at) + 15000 - Date.now()), undefined, { signal })
         continue
       }

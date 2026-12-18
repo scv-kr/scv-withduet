@@ -29,11 +29,11 @@ esac
     if (state !== 'open' || !privateRepo) await assert.rejects(notify(), /open PR/)
   }
   const tasks = new Tasks(':memory:', notify)
-  const job = tasks.create(dir, true, 'review', 'private work')
+  const job = await tasks.create(dir, true, 'review', 'private work')
   assert.equal(job.state, 'wake_requested')
   await notify()
   assert.equal(tasks.get(job.task_id).state, 'wake_delivered')
-  const { task } = tasks.claim()
+  const { task } = await tasks.claim()
   assert.equal(task.assistant, 'duet')
   assert.equal(task.instructions, 'private work')
   assert.equal(task.state, 'accepted')
@@ -51,7 +51,7 @@ test('shutdown interrupts a slow GitHub wake and records the outcome', { timeout
   process.env.PATH = dir
   writeFileSync(join(dir, 'gh'), '#!/bin/sh\nexec /bin/sleep 6\n', { mode: 0o700 })
   const tasks = new Tasks(':memory:', github(dir, 'org/inbox#7'))
-  const job = tasks.create(dir, true, 'review', 'wait')
+  const job = await tasks.create(dir, true, 'review', 'wait')
   await tasks.drain()
   assert.equal(tasks.get(job.task_id).state, 'wake_failed')
 })

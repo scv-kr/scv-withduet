@@ -1,7 +1,9 @@
-import { join } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { projectRoot } from './workspace.js'
 import { github } from './github.js'
-import { Tasks, terminal, wakeMetrics } from './tasks.js'
+import { retryBusy, Tasks, terminal } from './tasks.js'
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name)
@@ -12,31 +14,42 @@ function flag(args: string[], name: string): string | undefined {
 
 export async function runCli(dir: string, argv: string[]): Promise<number> {
   const [group, sub, ...rest] = argv
-  const tasks = new Tasks(join(dir, 'tasks.sqlite'), github(dir))
+  const notify = github(dir)
+  const project = await projectRoot()
+  const tasks = await Tasks.open(join(dir, 'tasks.sqlite'), project, notify)
+  if (group === 'project' && sub === 'move') {
+    if (rest.length !== 2 || rest[0] !== '--from')
+      throw Error('Usage: scv-withduet project move --from /previous/project')
+    console.log(JSON.stringify(await tasks.moveProject(rest[1])))
+    return 0
+  }
   if (group === 'task') {
     if (sub === 'list') {
       const state = flag(rest, '--state')
       const limitRaw = flag(rest, '--limit')
       const limit = limitRaw ? Number(limitRaw) : 0
-      const jobs = tasks.list(state, limit, true)
+      const jobs = await retryBusy(() => tasks.list(state, limit, true))
       if (!jobs.length) {
         console.log('No tasks.')
         return 0
       }
       for (const t of jobs) {
+        const queue = t.queue_position ? '  #' + t.queue_position : ''
+        const wait = t.waiting_reason ? '  ' + t.waiting_reason + ' ' + t.waiting_secs + 's' : ''
+        const warning = t.stalled ? '  stalled ' + t.idle_secs + 's' : ''
         console.log(
-          `${t.id}  ${t.state.padEnd(14)}  ${t.kind.padEnd(6)}  ${t.updated_at}  ${t.workspace}${t.stale_wake ? '  unclaimed ' + t.unclaimed_secs + 's' : ''}`,
+          `${t.id}  ${t.state.padEnd(14)}  ${t.kind.padEnd(6)}  ${t.updated_at}  ${t.workspace}${queue}${wait}${warning}${t.stale_wake ? '  unclaimed ' + t.unclaimed_secs + 's' : ''}`,
         )
       }
       return 0
     }
     if (sub === 'status' && rest[0]) {
-      const task = tasks.get(rest[0])
-      console.log(JSON.stringify({ ...task, ...wakeMetrics(task) }, null, 2))
+      const task = await retryBusy(() => tasks.get(rest[0]))
+      console.log(JSON.stringify({ ...task, ...await retryBusy(() => tasks.metrics(task)) }, null, 2))
       return 0
     }
     if (sub === 'result' && rest[0]) {
-      const t = tasks.info(rest[0])
+      const t = await retryBusy(() => tasks.info(rest[0]))
       if (!terminal(t.state)) {
         console.error(`Task ${t.id} is not finished (state: ${t.state})`)
         return 3
@@ -45,21 +58,21 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
       return t.state === 'completed' ? 0 : 3
     }
     if (sub === 'send' && rest[0] && rest.length >= 2) {
-      const t = tasks.info(rest[0])
+      const t = await retryBusy(() => tasks.info(rest[0]))
       const text = rest.slice(1).join(' ').trim()
       if (!text) throw Error('Empty message')
-      const seq = tasks.message(t, 'owner', text)
-      const wake = tasks.wake(t)
+      const seq = await retryBusy(() => tasks.message(t, 'owner', text))
+      const wake = await retryBusy(() => tasks.wake(t))
       console.log(JSON.stringify({ id: t.id, seq, state: t.state, wake: wake.wake }))
       return 0
     }
     if (sub === 'wake' && rest[0]) {
-      const out = tasks.wake(tasks.info(rest[0]))
+      const out = await retryBusy(() => tasks.wake(tasks.info(rest[0])))
       console.log(JSON.stringify({ task_id: out.task_id, state: out.state, wake_message: out.wake_message }))
       return 0
     }
     if (sub === 'cancel' && rest[0]) {
-      const t = tasks.cancel(rest[0])
+      const t = await retryBusy(() => tasks.cancel(rest[0]))
       console.log(JSON.stringify({ id: t.id, state: t.state }))
       return 0
     }
@@ -74,7 +87,7 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
           activity,
           messages,
           next_cursor,
-        } = tasks.updates(id, cursor, -1)
+        } = await retryBusy(() => tasks.updates(id, cursor, -1))
         cursor = next_cursor
         for (const line of activity.lines) console.log(`[activity] ${line}`)
         for (const m of messages)
@@ -95,8 +108,10 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
     )
   }
   if (group === 'check') {
-    const ws = flag(rest, '--workspace')
-    if (!ws) throw Error('Missing --workspace <path>')
+    const path = flag(rest, '--workspace')
+    if (!path) throw Error('Missing --workspace <path>')
+    const ws = await realpath(path).catch(() => resolve(path))
+    if (await projectRoot(ws) !== project) throw Error('Workspace belongs to another project')
     if (sub === 'set') {
       const name = flag(rest, '--name')
       if (!name) throw Error('Missing --name <name>')
@@ -104,23 +119,23 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
       if (sep === -1 || sep + 1 >= rest.length)
         throw Error('Missing command after --')
       const timeoutRaw = flag(rest.slice(0, sep), '--timeout-secs')
-      const saved = tasks.setCheck(
+      const saved = await retryBusy(() => tasks.setCheck(
         ws,
         name,
         rest.slice(sep + 1),
         timeoutRaw ? Number(timeoutRaw) : 120,
-      )
+      ))
       console.log(JSON.stringify(saved, null, 2))
       return 0
     }
     if (sub === 'list') {
-      console.log(JSON.stringify(tasks.listChecks(ws), null, 2))
+      console.log(JSON.stringify(await retryBusy(() => tasks.listChecks(ws)), null, 2))
       return 0
     }
     if (sub === 'remove') {
       const name = flag(rest, '--name')
       if (!name) throw Error('Missing --name <name>')
-      const removed = tasks.removeCheck(ws, name)
+      const removed = await retryBusy(() => tasks.removeCheck(ws, name))
       console.log(JSON.stringify({ removed }))
       return removed ? 0 : 1
     }
@@ -130,7 +145,7 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
   }
   if (group === 'rules') {
     if (sub === 'show') {
-      console.log(JSON.stringify(tasks.getRules(), null, 2))
+      console.log(JSON.stringify(await retryBusy(() => tasks.getRules()), null, 2))
       return 0
     }
     if (sub === 'set') {
@@ -142,7 +157,7 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
         throw Error(
           'Specify --text <text>, --clear-text, --branch <name>, or --clear-branch',
         )
-      console.log(JSON.stringify(tasks.setRules({ text, branch }), null, 2))
+      console.log(JSON.stringify(await retryBusy(() => tasks.setRules({ text, branch })), null, 2))
       return 0
     }
     throw Error(
@@ -156,7 +171,8 @@ export const usage = `scv-withduet 사용법
   scv-withduet setup             처음 연결하는 방법과 문제 해결
   scv-withduet --help            명령 목록 표시 (-h, help)
   scv-withduet                   stdio MCP 서버 시작
-  scv-withduet task list         작업 목록 조회
+  scv-withduet project move --from <이전 절대경로>  현재 프로젝트로 작업·규칙·검사 이전
+  scv-withduet task list         작업 목록과 대기 순서 조회
   scv-withduet task status <id>  작업 상태와 이력 조회
   scv-withduet task watch <id>   작업 진행 상황 확인
   scv-withduet task result <id>  완료 결과 조회
@@ -209,10 +225,13 @@ export const setupGuide = `scv-withduet 연결 안내
    서버의 env 예시 (고정 주소를 쓰는 경우에만 DUET_PUBLIC_ORIGIN을 추가하세요)
      {"DUET_WAKE_PR":"owner/private-repo#7"}
    클라이언트가 서버를 실행하도록 하세요. 같은 설정의 CLI는 HTTP 서버와 터널을 공유하며 마지막 연결이 끊기면 종료됩니다.
+   프로젝트 폴더에서 시작하세요. 작업과 규칙은 Git 루트별로 구분하며 Git 밖에서는 실행 폴더를 기준으로 합니다.
+   기존 전역 규칙은 자동 적용되지 않습니다. 프로젝트별로 rules set과 rules show를 사용하세요.
+   Duet은 공유 큐에서 한 번에 한 작업을 처리합니다.
    설정을 바꾼 뒤에는 모든 MCP 클라이언트를 종료하고 다시 시작하세요.
    원격 검사와 셸은 기본적으로 꺼져 있습니다. 필요한 권한만 선택하세요.
      DUET_ALLOW_CHECKS=1   편집 작업에서 사전 등록한 검사 실행
-     DUET_ALLOW_SHELL=1    원격 셸 명령 실행 허용
+     DUET_ALLOW_SHELL=1    편집 작업에서만 원격 셸 명령 실행 허용
 
 5. Duet에서 OAuth 승인
    서버 실행 중 로컬에서 ~/.scv-withduet/connection.json을 여세요.
