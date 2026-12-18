@@ -38,7 +38,7 @@ Register a stdio server in your local MCP client. Replace the sample PR or omit 
 
 ## Update
 
-On the first MCP start after all clients exit, the launcher checks the latest stable GitHub release. It verifies the SHA-256 digest of `scv-withduet-<version>.tgz` against the release asset metadata, installs it with npm scripts disabled, and checks `--help` before activation. The launcher uses the newest verified copy in `~/.scv-withduet/updates/` if it is newer than the base installation. The launcher waits up to 3 seconds for another updater to release its lock. On timeout or installation failure it keeps the previously available version. If the selected cache entry fails its startup check or import, the launcher starts the base installation. CLI commands do not initiate updates.
+On the first MCP start after all clients exit, the launcher checks the latest stable GitHub release. It verifies the SHA-256 digest of `scv-withduet-<version>.tgz` against the release asset metadata, installs it with npm scripts disabled, and checks `--help` before activation. The launcher uses the newest verified copy in `~/.scv-withduet/updates/` if it is newer than the base installation. The launcher waits up to 3 seconds for another updater to release its lock. On timeout or installation failure it keeps the previously available version. If the cached launcher fails to load before server initialization, the base installation starts. Once initialization begins, the launcher reports any startup failure without starting a second server. CLI commands do not initiate updates.
 
 Install a launcher with this feature once. Global, npx and local builds use the same cache. To pin a version or test a local build, set `SCV_AUTO_UPDATE=0` in the MCP environment as well as selecting the desired revision. This skips both the release check and cached copies.
 
@@ -91,6 +91,8 @@ Use `task_list`, `task_get`, or CLI `task list` and `task status`. The one-based
 After 900 seconds of inactivity an accepted task reports `stalled: true`. Tool use and messages count as activity. Status polling and unchanged resumes do not. The warning leaves task state and queue order unchanged.
 
 ## Work
+
+In the CLI, `task list --limit N` requires a positive integer. Omit the option to list all matching tasks. For `task watch ID --timeout-secs N`, use finite non-negative seconds without a unit suffix. The minimum wait is one second. Separate each option from its value with a space.
 
 Call `task_wait` with `{"task_id":"…","timeout_secs":5}` for a direct result. Direct calls default to 10 seconds and cap requests of 31–600 seconds at 30 seconds. Allow extra time for polling and transport latency. A timeout leaves the job running. For an asynchronous handle, include `task: {}` alongside `arguments` in `tools/call`, then use `tasks/get` and `tasks/result`. Asynchronous waits default to 300 seconds and accept 0–600 seconds.
 
