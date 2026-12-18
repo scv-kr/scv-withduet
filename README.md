@@ -38,6 +38,10 @@ npx --allow-git=all -y github:scv-kr/scv-withduet --help
 
 ## 업데이트
 
+On the first MCP start after all clients exit, the launcher checks the latest stable GitHub release. It verifies the SHA-256 digest of `scv-withduet-<version>.tgz` against the release asset metadata, installs it with npm scripts disabled, and checks `--help` before activation. The launcher uses the newest verified copy in `~/.scv-withduet/updates/` if it is newer than the base installation. A failed check or install leaves the previous version available. CLI commands do not initiate updates.
+
+Install a launcher with this feature once. Global, npx and local builds use the same cache. To pin a version or test a local build, set `SCV_AUTO_UPDATE=0` in the MCP environment as well as selecting the desired revision. This skips both the release check and cached copies.
+
 업데이트 전에 모든 Duet MCP 클라이언트와 작업 CLI를 종료하고 `~/.scv-withduet/tasks.sqlite`를 안전한 위치에 백업하세요. 첫 실행 시 작업 DB를 버전 2로 변환합니다. 테이블 변환에 실패하면 롤백합니다. 이전 작업은 저장된 작업 경로를 기준으로 프로젝트에 연결하며 도중에 중단되면 다음 실행에서 이어집니다. 기존 전역 규칙은 DB에 보존하고 자동 적용하지 않습니다. 필요한 규칙은 프로젝트마다 다시 설정하세요. 이전 버전으로 돌아가려면 모든 클라이언트를 종료하고 백업한 DB를 복원하세요. 백업 이후의 작업은 복원본에 포함되지 않습니다.
 
 로컬 MCP 클라이언트를 재시작합니다. 도구 변경 안내가 stderr에 한 번 표시되면 Duet 커넥터를 다시 연결하고 새 세션을 시작하세요. 버전을 고정하지 않은 `github:scv-kr/scv-withduet` 지정이면 npx가 시작할 때 최신 main 커밋을 설치합니다. 따라서 main에 push한 커밋은 사용자가 다음에 재시작할 때 반영됩니다. 고정한 지정은 해당 커밋이나 태그에 머뭅니다. `#<commit-sha>`나 `#v<version>`을 새 릴리스로 바꾸고 재시작하세요. 기존 세션은 처음 불러온 도구 목록을 계속 씁니다. 설치된 버전은 `grep '"version"' ~/.npm/_npx/*/node_modules/scv-withduet/package.json`으로 확인합니다.
@@ -87,6 +91,8 @@ scv-withduet rules show
 수락된 작업의 마지막 활동 이후 900초가 되면 `stalled`가 참이 됩니다. 실제 도구 사용과 메시지 전송은 활동으로 기록되며 단순 상태 확인과 변경 없는 재개는 제외됩니다. 경고만 표시하고 자동 취소하거나 순서를 바꾸지 않습니다.
 
 ## 작업
+
+Call `task_wait` with `{"task_id":"…","timeout_secs":5}` for a direct result. Set the timeout below the client request limit (0–600 seconds, default 300). A timeout leaves the job running. For an asynchronous handle, include `task: {}` alongside `arguments` in `tools/call`, then use `tasks/get` and `tasks/result`.
 
 작업 대상은 `assistant: "duet"`입니다. 기존 호출 형식은 그대로 사용할 수 있습니다.
 

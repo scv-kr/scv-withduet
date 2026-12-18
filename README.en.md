@@ -38,6 +38,10 @@ Register a stdio server in your local MCP client. Replace the sample PR or omit 
 
 ## Update
 
+On the first MCP start after all clients exit, the launcher checks the latest stable GitHub release. It verifies the SHA-256 digest of `scv-withduet-<version>.tgz` against the release asset metadata, installs it with npm scripts disabled, and checks `--help` before activation. The launcher uses the newest verified copy in `~/.scv-withduet/updates/` if it is newer than the base installation. A failed check or install leaves the previous version available. CLI commands do not initiate updates.
+
+Install a launcher with this feature once. Global, npx and local builds use the same cache. To pin a version or test a local build, set `SCV_AUTO_UPDATE=0` in the MCP environment as well as selecting the desired revision. This skips both the release check and cached copies.
+
 Before upgrading, close all Duet MCP clients and task commands and back up `~/.scv-withduet/tasks.sqlite` securely. The first database open upgrades the schema to version 2 in one transaction. Existing tasks are then assigned to projects by workspace path. Interrupted assignments resume on the next startup. Legacy global rules remain in the database and are inactive. Set rules separately in each project. To downgrade, stop all clients and restore the backup. Changes made after the backup will be absent. When the one-time tool change notice appears on stderr, reconnect the Duet connector and start a new session.
 
 Restart the local MCP client. An unpinned `github:scv-kr/scv-withduet` spec makes npx install the latest main commit on start, so every push to main reaches users at their next restart. A pinned spec stays on its commit or tag. Change `#<commit-sha>` or `#v<version>` to the new release and restart. Check the installed version with `grep '"version"' ~/.npm/_npx/*/node_modules/scv-withduet/package.json`.
@@ -87,6 +91,8 @@ Use `task_list`, `task_get`, or CLI `task list` and `task status`. The one-based
 After 900 seconds of inactivity an accepted task reports `stalled: true`. Tool use and messages count as activity. Status polling and unchanged resumes do not. The warning leaves task state and queue order unchanged.
 
 ## Work
+
+Call `task_wait` with `{"task_id":"…","timeout_secs":5}` for a direct result. Set the timeout below the client request limit (0–600 seconds, default 300). A timeout leaves the job running. For an asynchronous handle, include `task: {}` alongside `arguments` in `tools/call`, then use `tasks/get` and `tasks/result`.
 
 Use assistant `duet` with task_create, task_list, task_get, task_wait, task_send, task_wake, task_cancel and session.
 
