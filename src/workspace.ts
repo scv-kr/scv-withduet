@@ -16,8 +16,10 @@ import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 
 export function workspace(path: string, exact: boolean) {
+  if (!existsSync(path)) throw Error('Workspace does not exist: ' + path)
   const cwd = realpathSync(path)
-  if (!lstatSync(cwd).isDirectory()) throw Error('Expected directory')
+  if (!lstatSync(cwd).isDirectory())
+    throw Error('Workspace is not a directory: ' + path)
   const state = join(homedir(), '.scv-withduet')
   if (
     cwd === state ||
@@ -37,14 +39,26 @@ export function workspace(path: string, exact: boolean) {
   const target = safePath(parent, 'duet')
   if (!existsSync(target)) {
     const tmp = mkdtempSync(join(parent, 'checkout-'))
-    git('clone', '--no-local', '--', source, tmp)
-    renameSync(tmp, target)
+    try {
+      git('clone', '--no-local', '--', source, tmp)
+      renameSync(tmp, target)
+    } catch (e) {
+      rmSync(tmp, { recursive: true, force: true })
+      throw Error(`git clone failed for ${source}: ${gitReason(e)}`)
+    }
   }
   if (git('-C', target, 'remote', 'get-url', 'origin') !== source)
     throw Error('Checkout origin mismatch')
   if (!lstatSync(join(target, '.git')).isDirectory())
     throw Error('Invalid checkout')
   return target
+}
+
+// First line of git's stderr from a failed execFileSync, for error messages.
+function gitReason(e: unknown) {
+  const err = e as { stderr?: string | Buffer; message?: string }
+  const text = String(err.stderr ?? '').trim() || String(err.message ?? e)
+  return text.split('\n')[0]
 }
 
 function gitText(cwd: string, args: string[]) {
@@ -60,10 +74,22 @@ function gitText(cwd: string, args: string[]) {
 // The project's origin, resolved to an absolute path when local. This is the
 // trusted source for the managed clone; the clone's own config is not.
 function projectOrigin(project: string) {
-  const root = gitText(project, ['rev-parse', '--show-toplevel'])
+  let root: string
+  try {
+    root = gitText(project, ['rev-parse', '--show-toplevel'])
+  } catch {
+    throw Error('Not a Git working tree: ' + project)
+  }
   if (root === homedir() || root === '/')
     throw Error('Select a project repository')
-  const origin = gitText(project, ['remote', 'get-url', 'origin'])
+  let origin: string
+  try {
+    origin = gitText(project, ['remote', 'get-url', 'origin'])
+  } catch {
+    throw Error(
+      `No origin remote for project ${root}; set workspace_exact to use the directory as is`,
+    )
+  }
   if (
     !origin ||
     origin.startsWith('-') ||

@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -148,6 +149,50 @@ test('clone from local origin, wake race never reopens cancellation', async (t) 
   deliver()
   await new Promise(setImmediate)
   assert.equal(tasks.get(task.id).state, 'cancelled')
+})
+test('task_create explains bad workspaces and leaves no partial checkout', (t) => {
+  const dir = scratch(t)
+  const tasks = new Tasks(':memory:')
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'pipe' })
+  const missing = join(dir, 'missing')
+  assert.throws(
+    () => tasks.create(missing, false, 'review', 'x'),
+    { message: 'Workspace does not exist: ' + missing },
+  )
+  const file = join(dir, 'file.txt')
+  writeFileSync(file, 'x')
+  assert.throws(
+    () => tasks.create(file, false, 'review', 'x'),
+    { message: 'Workspace is not a directory: ' + file },
+  )
+  const plain = join(dir, 'plain')
+  mkdirSync(plain)
+  assert.throws(
+    () => tasks.create(plain, false, 'review', 'x'),
+    { message: 'Not a Git working tree: ' + plain },
+  )
+  const noOrigin = join(dir, 'no-origin')
+  mkdirSync(noOrigin)
+  git(noOrigin, 'init', '-q')
+  assert.throws(
+    () => tasks.create(noOrigin, false, 'review', 'x'),
+    {
+      message:
+        'No origin remote for project ' +
+        noOrigin +
+        '; set workspace_exact to use the directory as is',
+    },
+  )
+  const broken = join(dir, 'broken')
+  mkdirSync(broken)
+  git(broken, 'init', '-q')
+  git(broken, 'remote', 'add', 'origin', join(dir, 'gone.git'))
+  assert.throws(
+    () => tasks.create(broken, false, 'review', 'x'),
+    /^Error: git clone failed for .*gone\.git: fatal: /,
+  )
+  assert.deepEqual(readdirSync(join(broken, '.scv-withduet')), ['.gitignore'])
+  assert.deepEqual(tasks.all(), [])
 })
 test('HTTP OAuth PKCE and authenticated JSON MCP', async (t) => {
   const app = application(
