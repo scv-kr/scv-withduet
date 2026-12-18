@@ -1,0 +1,4 @@
+node_modules/
+dist/
+.scv-withduet/
+.scv-codegraph/
