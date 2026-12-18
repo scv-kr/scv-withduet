@@ -38,7 +38,7 @@ npx --allow-git=all -y github:scv-kr/scv-withduet --help
 
 ## 업데이트
 
-On the first MCP start after all clients exit, the launcher checks the latest stable GitHub release. It verifies the SHA-256 digest of `scv-withduet-<version>.tgz` against the release asset metadata, installs it with npm scripts disabled, and checks `--help` before activation. The launcher uses the newest verified copy in `~/.scv-withduet/updates/` if it is newer than the base installation. A failed check or install leaves the previous version available. CLI commands do not initiate updates.
+On the first MCP start after all clients exit, the launcher checks the latest stable GitHub release. It verifies the SHA-256 digest of `scv-withduet-<version>.tgz` against the release asset metadata, installs it with npm scripts disabled, and checks `--help` before activation. The launcher uses the newest verified copy in `~/.scv-withduet/updates/` if it is newer than the base installation. The launcher waits up to 3 seconds for another updater to release its lock. On timeout or installation failure it keeps the previously available version. If the selected cache entry fails its startup check or import, the launcher starts the base installation. CLI commands do not initiate updates.
 
 Install a launcher with this feature once. Global, npx and local builds use the same cache. To pin a version or test a local build, set `SCV_AUTO_UPDATE=0` in the MCP environment as well as selecting the desired revision. This skips both the release check and cached copies.
 
@@ -92,7 +92,7 @@ scv-withduet rules show
 
 ## 작업
 
-Call `task_wait` with `{"task_id":"…","timeout_secs":5}` for a direct result. Set the timeout below the client request limit (0–600 seconds, default 300). A timeout leaves the job running. For an asynchronous handle, include `task: {}` alongside `arguments` in `tools/call`, then use `tasks/get` and `tasks/result`.
+Call `task_wait` with `{"task_id":"…","timeout_secs":5}` for a direct result. Direct calls default to 10 seconds and cap requests of 31–600 seconds at 30 seconds. Allow extra time for polling and transport latency. A timeout leaves the job running. For an asynchronous handle, include `task: {}` alongside `arguments` in `tools/call`, then use `tasks/get` and `tasks/result`. Asynchronous waits default to 300 seconds and accept 0–600 seconds.
 
 작업 대상은 `assistant: "duet"`입니다. 기존 호출 형식은 그대로 사용할 수 있습니다.
 
