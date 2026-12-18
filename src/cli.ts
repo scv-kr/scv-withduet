@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { github } from './github.js'
-import { Tasks, terminal } from './tasks.js'
+import { Tasks, terminal, wakeMetrics } from './tasks.js'
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name)
@@ -18,36 +18,25 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
       const state = flag(rest, '--state')
       const limitRaw = flag(rest, '--limit')
       const limit = limitRaw ? Number(limitRaw) : 0
-      const jobs = tasks
-        .all()
-        .filter(
-          (t) =>
-            !state ||
-            (state === 'active'
-              ? !terminal(t.state)
-              : state === 'terminal'
-                ? terminal(t.state)
-                : t.state === state),
-        )
-        .slice(limit > 0 ? -limit : 0)
+      const jobs = tasks.list(state, limit, true)
       if (!jobs.length) {
         console.log('No tasks.')
         return 0
       }
       for (const t of jobs) {
         console.log(
-          `${t.id}  ${t.state.padEnd(14)}  ${t.kind.padEnd(6)}  ${t.updated_at}  ${t.workspace}`,
+          `${t.id}  ${t.state.padEnd(14)}  ${t.kind.padEnd(6)}  ${t.updated_at}  ${t.workspace}${t.stale_wake ? '  unclaimed ' + t.unclaimed_secs + 's' : ''}`,
         )
       }
       return 0
     }
     if (sub === 'status' && rest[0]) {
-      const t = tasks.get(rest[0])
-      console.log(JSON.stringify(t, null, 2))
+      const task = tasks.get(rest[0])
+      console.log(JSON.stringify({ ...task, ...wakeMetrics(task) }, null, 2))
       return 0
     }
     if (sub === 'result' && rest[0]) {
-      const t = tasks.get(rest[0])
+      const t = tasks.info(rest[0])
       if (!terminal(t.state)) {
         console.error(`Task ${t.id} is not finished (state: ${t.state})`)
         return 3
@@ -56,7 +45,7 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
       return t.state === 'completed' ? 0 : 3
     }
     if (sub === 'send' && rest[0] && rest.length >= 2) {
-      const t = tasks.get(rest[0])
+      const t = tasks.info(rest[0])
       const text = rest.slice(1).join(' ').trim()
       if (!text) throw Error('Empty message')
       const seq = tasks.message(t, 'owner', text)
@@ -65,7 +54,7 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
       return 0
     }
     if (sub === 'wake' && rest[0]) {
-      const out = tasks.wake(tasks.get(rest[0]))
+      const out = tasks.wake(tasks.info(rest[0]))
       console.log(JSON.stringify({ task_id: out.task_id, state: out.state, wake_message: out.wake_message }))
       return 0
     }
@@ -78,17 +67,18 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
       const id = rest[0]
       const timeoutSecs = Number(flag(rest.slice(1), '--timeout-secs') ?? 300)
       const deadline = Date.now() + Math.max(timeoutSecs, 1) * 1000
-      let actIdx = 0
-      let msgIdx = 0
+      let cursor = { activity: 0, messages: 0 }
       for (;;) {
-        const t = tasks.get(id)
-        while (actIdx < t.activity.length) {
-          console.log(`[activity] ${t.activity[actIdx++]}`)
-        }
-        while (msgIdx < t.messages.length) {
-          const m = t.messages[msgIdx++]
+        const {
+          task: t,
+          activity,
+          messages,
+          next_cursor,
+        } = tasks.updates(id, cursor, -1)
+        cursor = next_cursor
+        for (const line of activity.lines) console.log(`[activity] ${line}`)
+        for (const m of messages)
           console.log(`[${m.actor} #${m.seq}] ${m.text}`)
-        }
         if (terminal(t.state)) {
           if (t.result) console.log(JSON.stringify(t.result, null, 2))
           return t.state === 'completed' ? 0 : 3
@@ -218,8 +208,8 @@ export const setupGuide = `scv-withduet 연결 안내
      args = ["--allow-git=all", "-y", "github:scv-kr/scv-withduet"]
    서버의 env 예시 (고정 주소를 쓰는 경우에만 DUET_PUBLIC_ORIGIN을 추가하세요)
      {"DUET_WAKE_PR":"owner/private-repo#7"}
-   클라이언트가 서버를 실행하도록 하세요. 사용자당 서버 하나만 실행하세요.
-   설정을 바꾼 뒤에는 서버를 재시작하세요.
+   클라이언트가 서버를 실행하도록 하세요. 같은 설정의 CLI는 HTTP 서버와 터널을 공유하며 마지막 연결이 끊기면 종료됩니다.
+   설정을 바꾼 뒤에는 모든 MCP 클라이언트를 종료하고 다시 시작하세요.
    원격 검사와 셸은 기본적으로 꺼져 있습니다. 필요한 권한만 선택하세요.
      DUET_ALLOW_CHECKS=1   편집 작업에서 사전 등록한 검사 실행
      DUET_ALLOW_SHELL=1    원격 셸 명령 실행 허용
@@ -237,7 +227,8 @@ export const setupGuide = `scv-withduet 연결 안내
    origin이 있는 Git 프로젝트의 절대 경로로 바꾼 뒤 로컬 MCP에서 task_create를 호출하세요.
      {"assistant":"duet","kind":"review","workspace":"/absolute/project","instructions":"최근 커밋을 검토해 주세요."}
    기본 작업 위치는 origin에서 복제한 .scv-withduet/duet입니다.
-   현재 디렉터리를 그대로 쓰려면 workspace_exact를 true로 지정하세요.
+   workspace_exact를 true로 지정하면 해당 디렉터리를 직접 사용하고 자동 갱신과 수동 fetch를 건너뜁니다.
+   진행 상황은 task_get에서 updates_only=true와 이전 next_cursor를 after로 전달해 확인하세요.
      npx --allow-git=all -y github:scv-kr/scv-withduet task list
      npx --allow-git=all -y github:scv-kr/scv-withduet task status <id>
    <id>는 목록의 실제 작업 ID로 바꾸세요.

@@ -28,9 +28,10 @@ export function github(dir: string, target = process.env.DUET_WAKE_PR?.trim()) {
   const db = new DatabaseSync(join(dir, 'wake.sqlite'))
   db.exec('PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS attempts(target TEXT PRIMARY KEY, at INTEGER)')
   const limited = Error('GitHub rate limit')
-  function run(args: string[], input?: string) {
+  function run(signal: AbortSignal | undefined, args: string[], input?: string) {
     return new Promise<string>((accept, reject) => {
       const child = execFile(gh, args, {
+        signal,
         cwd: dir,
         env: { ...process.env, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1' },
         timeout: input ? 20000 : 10000,
@@ -45,11 +46,11 @@ export function github(dir: string, target = process.env.DUET_WAKE_PR?.trim()) {
     })
   }
 
-  async function post() {
-    await run(['auth', 'status', '--hostname', 'github.com'])
+  async function post(signal?: AbortSignal) {
+    await run(signal, ['auth', 'status', '--hostname', 'github.com'])
     let retried = false
     for (;;) {
-      const pr = JSON.parse(await run(['api', 'repos/' + repo + '/pulls/' + number,
+      const pr = JSON.parse(await run(signal, ['api', 'repos/' + repo + '/pulls/' + number,
         '--jq', '{state:.state,private:.base.repo.private,name:.base.repo.full_name}']))
       if (pr.state !== 'open' || pr.private !== true || pr.name?.toLowerCase() !== repo.toLowerCase())
         throw Error('Expected an open PR in the configured private repository')
@@ -57,11 +58,11 @@ export function github(dir: string, target = process.env.DUET_WAKE_PR?.trim()) {
         ON CONFLICT(target) DO UPDATE SET at=excluded.at WHERE attempts.at <= excluded.at-15000`)
       if (!reserve.run(key, Date.now()).changes) {
         const row = db.prepare('SELECT at FROM attempts WHERE target=?').get(key)
-        await delay(Math.max(1, Number(row?.at) + 15000 - Date.now()))
+        await delay(Math.max(1, Number(row?.at) + 15000 - Date.now()), undefined, { signal })
         continue
       }
       try {
-        await run(['pr', 'comment', number, '--repo', repo, '--body-file', '-'],
+        await run(signal, ['pr', 'comment', number, '--repo', repo, '--body-file', '-'],
           'scv-call: new work is waiting. Call get_assignment.\n')
         return
       } catch (error) {
@@ -72,8 +73,8 @@ export function github(dir: string, target = process.env.DUET_WAKE_PR?.trim()) {
   }
 
   let pending: Promise<void> | undefined
-  return () => pending ??= delay(35).then(() => {
+  return (signal?: AbortSignal) => pending ??= delay(35, undefined, { signal }).then(() => {
     pending = undefined
-    return post()
+    return post(signal)
   })
 }

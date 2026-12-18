@@ -1,3 +1,7 @@
+import { DatabaseSync } from 'node:sqlite'
+import { InMemoryTaskStore } from '@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js'
+import { CreateTaskResultSchema, GetTaskResultSchema } from '@modelcontextprotocol/sdk/types.js'
+import { createServer as createTcpServer, connect as dial } from 'node:net'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
@@ -432,3 +436,441 @@ test(
     assert.equal(rejected.status, 401)
   },
 )
+
+test(
+  'server exits when stdin resets without EOF',
+  { timeout: 5000 },
+  async (t) => {
+    const dir = scratch(t)
+    const server = createTcpServer()
+    t.after(() => server.close())
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const client = dial(server.address().port, '127.0.0.1')
+    t.after(() => client.destroy())
+    const [stdin] = await once(server, 'connection')
+    const child = spawn(process.execPath, ['dist/index.js'], {
+      env: {
+        HOME: dir,
+        DUET_LOCAL_PORT: '0',
+        DUET_PUBLIC_ORIGIN: 'https://duet.example.com',
+      },
+      stdio: [stdin, 'ignore', 'pipe'],
+    })
+    stdin.destroy()
+    t.after(() => child.kill())
+    const exit = once(child, 'exit')
+    let log = ''
+    for await (const chunk of child.stderr) {
+      log += chunk
+      if (log.includes('Duet MCP connection details')) {
+        client.resetAndDestroy()
+        break
+      }
+    }
+    assert.equal((await exit)[0], 0)
+    assert.ok(
+      !readdirSync(join(dir, '.scv-withduet')).includes('connection.json'),
+    )
+  },
+)
+
+test(
+  'concurrent clients share one tunnel until the last disconnect',
+  { timeout: 12000 },
+  async (t) => {
+    const dir = scratch(t)
+    const state = join(dir, '.scv-withduet')
+    writeFileSync(
+      join(dir, 'cloudflared'),
+      `#!/bin/sh
+echo $$ >> "$HOME/starts"
+echo https://shared.trycloudflare.com >&2
+exec /bin/sleep 30
+`,
+      { mode: 0o700 },
+    )
+    const counter = join(dir, 'count.cjs')
+    writeFileSync(
+      counter,
+      `if (process.argv[2] === '--http-service')
+      require('node:fs').appendFileSync(process.env.HOME + '/launches', '1')`,
+    )
+    function launch(options = {}) {
+      const child = spawn(process.execPath, ['dist/index.js'], {
+        env: {
+          HOME: dir,
+          PATH: dir,
+          DUET_LOCAL_PORT: '0',
+          NODE_OPTIONS: '--require=' + counter,
+          ...options,
+        },
+      })
+      t.after(() => child.kill())
+      return child
+    }
+    const a = launch(),
+      b = launch()
+    await Promise.all([checkContract(a), checkContract(b)])
+    const config = join(state, 'connection.json')
+    const first = readFileSync(config, 'utf8')
+    assert.equal(
+      readFileSync(join(dir, 'starts'), 'utf8').trim().split('\n').length,
+      1,
+    )
+    assert.equal(readFileSync(join(dir, 'launches'), 'utf8'), '1')
+    const other = launch({ DUET_ALLOW_SHELL: '1' })
+    assert.equal((await once(other, 'exit'))[0], 1)
+    a.kill('SIGKILL')
+    await once(a, 'exit')
+    const c = launch()
+    await checkContract(c)
+    assert.ok(first === readFileSync(config, 'utf8'))
+    b.stdin.end()
+    assert.equal((await once(b, 'exit'))[0], 0)
+    assert.ok(first === readFileSync(config, 'utf8'))
+    c.stdin.end()
+    assert.equal((await once(c, 'exit'))[0], 0)
+    assert.ok(!readdirSync(state).includes('connection.json'))
+  },
+)
+
+test(
+  'last client releases the fixed port for immediate restart',
+  { timeout: 12000 },
+  async (t) => {
+    const dir = scratch(t)
+    const listener = createTcpServer()
+    listener.listen(0, '127.0.0.1')
+    await once(listener, 'listening')
+    const port = String(listener.address().port)
+    listener.close()
+    await once(listener, 'close')
+    for (const signal of ['SIGTERM', null]) {
+      const child = spawn(process.execPath, ['dist/index.js'], {
+        env: {
+          HOME: dir,
+          DUET_PUBLIC_ORIGIN: 'https://duet.example.com',
+          DUET_LOCAL_PORT: port,
+        },
+      })
+      t.after(() => child.kill())
+      await checkContract(child)
+      const exit = once(child, 'exit')
+      if (signal) child.kill(signal)
+      else child.stdin.end()
+      assert.equal((await exit)[0], 0)
+      const files = readdirSync(join(dir, '.scv-withduet'))
+      assert.ok(!files.includes('connection.json'))
+      assert.ok(!files.includes('service.sock'))
+    }
+  },
+)
+
+test(
+  'shutdown reaps a tunnel that ignores SIGTERM',
+  { timeout: 8000 },
+  async (t) => {
+    const dir = scratch(t)
+    writeFileSync(
+      join(dir, 'cloudflared'),
+      `#!/bin/sh
+trap '' TERM
+echo $$ > "$HOME/tunnel"
+echo https://slow.trycloudflare.com >&2
+exec /bin/sleep 15
+`,
+      { mode: 0o700 },
+    )
+    const child = spawn(process.execPath, ['dist/index.js'], {
+      env: { HOME: dir, PATH: dir, DUET_LOCAL_PORT: '0' },
+    })
+    t.after(() => child.kill())
+    await checkContract(child)
+    const pid = Number(readFileSync(join(dir, 'tunnel'), 'utf8'))
+    child.stdin.end()
+    await once(child, 'exit')
+    await new Promise((resolve) => setTimeout(resolve, 1300))
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+  },
+)
+
+test(
+  'broken stdout releases the client while stdin stays open',
+  { timeout: 6000 },
+  async (t) => {
+    const dir = scratch(t)
+    const child = spawn(process.execPath, ['dist/index.js'], {
+      env: {
+        HOME: dir,
+        DUET_PUBLIC_ORIGIN: 'https://duet.example.com',
+        DUET_LOCAL_PORT: '0',
+      },
+    })
+    t.after(() => child.kill())
+    await checkContract(child)
+    const exit = once(child, 'exit')
+    child.stdout.destroy()
+    child.stdin.write(
+      '{"jsonrpc":"2.0","method":"tools/list","params":{},"id":99}\n',
+    )
+    assert.equal((await exit)[0], 1)
+    assert.ok(
+      !readdirSync(join(dir, '.scv-withduet')).includes('connection.json'),
+    )
+  },
+)
+
+test('a stale writer cannot reopen a cancelled task', (t) => {
+  const dir = scratch(t)
+  const file = join(dir, 'tasks.sqlite')
+  const tasks = new Tasks(file)
+  const other = new Tasks(file)
+  const id = tasks.create(dir, true, 'review', 'test').task_id
+  const stale = tasks.claim().task
+  other.cancel(id)
+  assert.throws(() => tasks.message(stale, 'owner', 'late'), /Task changed/)
+  assert.equal(tasks.get(id).state, 'cancelled')
+})
+
+test('task_wait skips unchanged jobs and notices another writer', async (t) => {
+  const dir = scratch(t)
+  const file = join(dir, 'tasks.sqlite')
+  const tasks = new Tasks(file)
+  const other = new Tasks(file)
+  const id = tasks.create(dir, true, 'review', 'wait').task_id
+  const reads = t.mock.method(tasks, 'status' in tasks ? 'status' : 'get')
+  const [a, b] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: 'test', version: '1' })
+  const store = new InMemoryTaskStore()
+  t.after(() => store.cleanup())
+  const server = developer(tasks, store)
+  await server.connect(b)
+  await client.connect(a)
+  t.after(() => client.close())
+  const wait = () => client.request({
+    method: 'tools/call',
+    params: { name: 'task_wait', arguments: { task_id: id, timeout_secs: 5 }, task: {} },
+  }, CreateTaskResultSchema)
+  const requests = await Promise.all([wait(), wait(), wait()])
+  const count = reads.mock.callCount()
+  await new Promise((resolve) => setTimeout(resolve, 650))
+  other.cancel(id)
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  for (const { task } of requests) {
+    const result = await client.request({
+      method: 'tasks/get', params: { taskId: task.taskId },
+    }, GetTaskResultSchema)
+    assert.equal(result.status, 'completed')
+  }
+  assert.equal(reads.mock.callCount(), count + 1)
+})
+
+test('last client killed abruptly releases the tunnel and socket', { timeout: 8000 }, async (t) => {
+  const dir = scratch(t)
+  writeFileSync(join(dir, 'cloudflared'), `#!/bin/sh
+echo $$ > "$HOME/tunnel"
+echo https://exit.trycloudflare.com >&2
+exec /bin/sleep 10
+`, { mode: 0o700 })
+  const child = spawn(process.execPath, ['dist/index.js'], {
+    env: { HOME: dir, PATH: dir, DUET_LOCAL_PORT: '0' },
+  })
+  t.after(() => child.kill())
+  await checkContract(child)
+  const pid = Number(readFileSync(join(dir, 'tunnel'), 'utf8'))
+  const exit = once(child, 'exit')
+  child.kill('SIGKILL')
+  await exit
+  await new Promise((resolve) => setTimeout(resolve, 1200))
+  const files = readdirSync(join(dir, '.scv-withduet'))
+  assert.ok(!files.includes('connection.json'))
+  assert.ok(!files.includes('service.sock'))
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+})
+
+test('compact task_get avoids duplicate fields and pages updates without gaps', async (t) => {
+  const dir = scratch(t)
+  const tasks = new Tasks(':memory:')
+  const call = await connect(t, developer(tasks))
+  const first = tasks.create(dir, true, 'review', 'old')
+  tasks.cancel(first.task_id)
+  const id = tasks.create(dir, true, 'review', '작업'.repeat(2000)).task_id
+  const job = tasks.claim().task
+  for (let i = 1; i <= 33; i++) tasks.message(job, 'owner', '한글 ' + i)
+  const full = await call('task_get', { id })
+  const page = await call('task_get', { id, compact: true })
+  assert.deepEqual(page.task, full.task)
+  assert.equal(page.instructions, undefined)
+  assert.equal(page.messages.length, 32)
+  assert.equal(page.more, true)
+  const next = await call('task_get', { id, compact: true, after: page.next_cursor })
+  assert.deepEqual(next.activity.lines, [])
+  assert.equal(next.messages[0].text, '한글 33')
+  assert.equal(next.more, false)
+  const list = await call('task_list', { state: 'active', summary: true, limit: 1 })
+  assert.deepEqual(list.tasks.map(t => t.id), [id])
+  assert.equal(list.tasks[0].instructions, undefined)
+  const closed = await call('task_list', { state: 'terminal', limit: 1 })
+  assert.equal(closed.tasks[0].instructions, 'old')
+  t.diagnostic('task_get JSON bytes (full, compact): ' +
+    [full, page].map(x => Buffer.byteLength(JSON.stringify(x))).join(', '))
+})
+
+test('wake metrics distinguish delivery, five minutes unclaimed and acceptance', async (t) => {
+  const dir = scratch(t)
+  const tasks = new Tasks(':memory:', async () => {})
+  const call = await connect(t, developer(tasks))
+  const { task_id: id } = tasks.create(dir, true, 'review', 'work')
+  await tasks.drain()
+  const delivered = tasks.get(id)
+  assert.ok(delivered.wake_requested_at)
+  assert.ok(delivered.wake_delivered_at)
+  const start = Date.parse(delivered.wake_delivered_at)
+  const clock = t.mock.method(Date, 'now', () => start + 299999)
+  assert.equal((await call('task_get', { id })).stale_wake, false)
+  clock.mock.mockImplementation(() => start + 300000)
+  const list = await call('task_list', { summary: true })
+  assert.equal(list.tasks[0].stale_wake, true)
+  assert.equal(list.tasks[0].unclaimed_secs, 300)
+  clock.mock.restore()
+  tasks.claim()
+  const accepted = await call('task_get', { id, compact: true })
+  assert.ok(accepted.task.accepted_at)
+  assert.ok(accepted.task.delivery_to_claim_ms >= 0)
+  assert.equal(accepted.task.stale_wake, undefined)
+})
+test('legacy history survives migration, paging, append and reopen', async (t) => {
+  const workspace = scratch(t)
+  const file = join(workspace, 'tasks.sqlite')
+  const db = new DatabaseSync(file)
+  db.exec('CREATE TABLE tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL)')
+  const legacy = {
+    id: 'old',
+    assistant: 'duet',
+    workspace,
+    kind: 'review',
+    state: 'accepted',
+    instructions: 'x'.repeat(4096),
+    seen: 0,
+    epoch: 1,
+    result: null,
+    activity: ['한글', 'next'],
+    messages: Array.from({ length: 33 }, (_, i) => ({
+      seq: i + 1,
+      actor: 'owner',
+      text: String(i),
+      at: 'now',
+    })),
+  }
+  db.prepare('INSERT INTO tasks VALUES (?,?)').run(
+    legacy.id,
+    JSON.stringify(legacy),
+  )
+  db.close()
+  const tasks = new Tasks(file)
+  assert.deepEqual(tasks.get('old'), legacy)
+  const dev = await connect(t, developer(tasks))
+  const first = await dev('task_get', { id: 'old' })
+  assert.equal(first.messages.length, 32)
+  assert.equal(first.more, true)
+  assert.equal(first.task.instructions, first.instructions)
+  assert.equal(first.next_cursor.activity, Buffer.byteLength('한글\nnext\n'))
+  await dev('task_send', { id: 'old', text: 'new' })
+  const page = await dev('task_get', {
+    id: 'old',
+    after: first.next_cursor,
+    compact: true,
+  })
+  assert.deepEqual(
+    page.messages.map((m) => m.seq),
+    [33, 34],
+  )
+  assert.equal(page.activity.lines.length, 2)
+  assert.equal(page.more, false)
+  assert.ok(!('instructions' in page))
+  assert.equal(page.task.id, 'old')
+  const reopened = new Tasks(file)
+  assert.deepEqual(reopened.get('old'), tasks.get('old'))
+  assert.equal(reopened.get('old').messages.length, 34)
+  assert.deepEqual(reopened.list(), [reopened.get('old')])
+})
+
+test('migration replaces legacy indexes atomically and announces tool changes once', (t) => {
+  const file = join(scratch(t), 'tasks.sqlite')
+  const db = new DatabaseSync(file)
+  db.exec(`CREATE TABLE tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE INDEX tasks_state ON tasks(json_extract(data,'$.state'));
+    CREATE INDEX tasks_active ON tasks((json_extract(data,'$.state') NOT IN ('completed','failed','cancelled')));`)
+  const job = { id: 'old', state: 'accepted', activity: ['old'], messages: [{ seq: 1 }, { seq: 1 }] }
+  db.prepare('INSERT INTO tasks VALUES (?,?)').run(job.id, JSON.stringify(job))
+  assert.throws(() => new Tasks(file), /UNIQUE/)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 0)
+  assert.deepEqual(JSON.parse(db.prepare('SELECT data FROM tasks').get().data), job)
+  job.messages.pop()
+  db.prepare('UPDATE tasks SET data=?').run(JSON.stringify(job))
+  const tasks = new Tasks(file)
+  assert.deepEqual(tasks.get(job.id), job)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM task_messages').get().n, 1)
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
+  assert.equal(tasks.toolsChanged(), true)
+  assert.equal(new Tasks(file).toolsChanged(), false)
+  assert.equal(new Tasks(':memory:').toolsChanged(), false)
+  db.close()
+})
+
+test('two writers append in order and stale completion cannot discard new messages', (t) => {
+  const dir = scratch(t)
+  const file = join(dir, 'tasks.sqlite')
+  const a = new Tasks(file)
+  const b = new Tasks(file)
+  const id = a.create(dir, true, 'review', 'test').task_id
+  a.claim()
+  const first = a.get(id)
+  const second = b.get(id)
+  assert.equal(a.message(first, 'owner', 'one'), 1)
+  assert.equal(b.message(second, 'owner', 'two'), 2)
+  first.state = 'completed'
+  assert.throws(() => a.save(first, 'done'), /Task changed/)
+  assert.deepEqual(a.get(id).messages.map(m => m.text), ['one', 'two'])
+  assert.equal(b.get(id).state, 'accepted')
+})
+
+test('compact actions, unread resume and bounded change pages preserve defaults', async (t) => {
+  const dir = scratch(t)
+  const tasks = new Tasks(':memory:')
+  const dev = await connect(t, developer(tasks))
+  const agent = await connect(t, remote(tasks))
+  const created = await dev('task_create', {
+    assistant: 'duet', workspace: dir, workspace_exact: true, kind: 'review',
+    instructions: 'important', compact: true,
+  })
+  const id = created.task_id
+  assert.ok(id)
+  assert.equal(created.task, undefined)
+  assert.equal((await dev('task_wake', { id, compact: true })).task, undefined)
+  assert.equal((await agent('get_assignment', { compact: true })).task.instructions, 'important')
+  await dev('task_send', { id, text: 'one' })
+  const resume = await agent('get_assignment', { compact: true })
+  assert.deepEqual(resume.task.messages.map(m => m.text), ['one'])
+  assert.equal(resume.task.activity, undefined)
+  assert.deepEqual((await agent('get_assignment', { compact: true })).task.messages, [])
+  await agent('post_message', { task_id: id, text: 'reply' })
+  assert.deepEqual((await agent('get_assignment', { compact: true })).task.messages, [])
+  assert.equal((await agent('get_assignment')).task.messages.length, 2)
+  const full = await dev('task_get', { id })
+  const lines = []
+  let after
+  do {
+    const page = await dev('task_get', { id, updates_only: true, activity_limit: 2, after })
+    assert.equal(page.task.instructions, undefined)
+    assert.equal(page.task.state, 'accepted')
+    assert.ok(page.activity.lines.length <= 2)
+    lines.push(...page.activity.lines)
+    after = page.next_cursor
+    if (!page.more) break
+    assert.ok(lines.length <= full.activity.lines.length)
+  } while (true)
+  assert.deepEqual(lines, full.activity.lines)
+})

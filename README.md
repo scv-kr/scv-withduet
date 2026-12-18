@@ -6,7 +6,7 @@ Duet 비서 하나를 위한 독립형 TypeScript MCP 서버입니다. 로컬 �
 
 ## npx로 실행
 
-Linux에서 Node.js 22.13 이상, npm, Git을 사용합니다. 사용자당 서버 하나만 실행합니다. GitHub 패키지는 설치할 때 빌드됩니다. Git 설치 권한을 주기 전에 소스를 검토하세요. 재현 가능한 설치가 필요하면 GitHub 패키지 지정 뒤에 `#<commit-sha>`를 붙이세요.
+Linux에서 Node.js 22.13 이상, npm, Git을 사용합니다. 같은 사용자의 여러 stdio 클라이언트가 HTTP 서버와 터널 하나를 공유합니다. 마지막 연결이 끊기면 서버와 터널이 종료되고 `connection.json`과 `service.sock`이 삭제됩니다. 단발성 CLI 명령은 서버를 유지하지 않습니다. GitHub 패키지는 설치할 때 빌드됩니다. Git 설치 권한을 주기 전에 소스를 검토하세요. 재현 가능한 설치가 필요하면 GitHub 패키지 지정 뒤에 `#<commit-sha>`를 붙이세요.
 
 한국어 설정 안내나 명령 목록을 출력합니다. 두 명령 모두 MCP 서버를 시작하지 않습니다.
 
@@ -38,11 +38,13 @@ npx --allow-git=all -y github:scv-kr/scv-withduet --help
 
 ## 업데이트
 
-로컬 MCP 클라이언트를 재시작합니다. 버전을 고정하지 않은 `github:scv-kr/scv-withduet` 지정이면 npx가 시작할 때 최신 main 커밋을 설치합니다. 따라서 main에 push한 커밋은 사용자가 다음에 재시작할 때 반영됩니다. 고정한 지정은 해당 커밋이나 태그에 머뭅니다. `#<commit-sha>`나 `#v<version>`을 새 릴리스로 바꾸고 재시작하세요. 릴리스가 Duet 도구를 바꿨다면 Duet에서 커넥터를 다시 연결하고 새 세션을 시작하세요. 기존 세션은 처음 불러온 도구 목록을 계속 씁니다. 설치된 버전은 `grep '"version"' ~/.npm/_npx/*/node_modules/scv-withduet/package.json`으로 확인합니다.
+업데이트 전에 모든 Duet MCP 클라이언트와 작업 CLI를 종료하고 `~/.scv-withduet/tasks.sqlite`를 안전한 위치에 백업하세요. 새 버전에서 처음 작업 DB를 열면 메시지와 활동 이력을 별도 테이블로 옮깁니다. 변환에 실패하면 변경 사항을 롤백합니다. 이전 버전으로 돌아가려면 모든 클라이언트를 종료하고 백업한 DB를 복원하세요. 백업 이후의 작업은 복원본에 포함되지 않습니다.
+
+로컬 MCP 클라이언트를 재시작합니다. 도구 변경 안내가 stderr에 한 번 표시되면 Duet 커넥터를 다시 연결하고 새 세션을 시작하세요. 버전을 고정하지 않은 `github:scv-kr/scv-withduet` 지정이면 npx가 시작할 때 최신 main 커밋을 설치합니다. 따라서 main에 push한 커밋은 사용자가 다음에 재시작할 때 반영됩니다. 고정한 지정은 해당 커밋이나 태그에 머뭅니다. `#<commit-sha>`나 `#v<version>`을 새 릴리스로 바꾸고 재시작하세요. 기존 세션은 처음 불러온 도구 목록을 계속 씁니다. 설치된 버전은 `grep '"version"' ~/.npm/_npx/*/node_modules/scv-withduet/package.json`으로 확인합니다.
 
 ## 권한과 로그
 
-환경 변수를 바꾼 뒤에는 서버를 재시작하세요. 모든 스위치는 기본값이 꺼짐이고 `1` 또는 `true`를 받습니다.
+버전, 포트, 공개 주소, 알림 PR 또는 권한 설정이 다르면 연결이 거부됩니다. 변경할 때는 모든 Duet MCP 클라이언트를 종료하고 다시 시작하세요. 모든 스위치는 기본값이 꺼짐이고 `1` 또는 `true`를 받습니다.
 
 | 스위치 | 효과 |
 | --- | --- |
@@ -56,12 +58,22 @@ npx --allow-git=all -y github:scv-kr/scv-withduet --help
 
 ## 작업
 
-assistant `duet`과 함께 task_create, task_list, task_get, task_wait, task_send, task_wake, task_cancel, session을 사용합니다. 예를 들어 task_create를 다음 인수로 호출합니다.
+작업 대상은 `assistant: "duet"`입니다. 기존 호출 형식은 그대로 사용할 수 있습니다.
+
+| 목적 | 도구와 인수 |
+| --- | --- |
+| 최근 작업 확인 | `task_list`에 `{"summary":true,"limit":20}`을 전달합니다. |
+| 작업 생성·알림 재요청 | `task_create`와 `task_wake`에 `compact: true`를 지정하면 작업 본문을 생략합니다. |
+| 작업 수락·재개 | `get_assignment`에 `compact: true`를 지정하면 지시문과 읽지 않은 소유자 메시지를 받고 활동 이력을 생략합니다. |
+| 진행 상황 확인 | 첫 `task_get`에는 `compact: true`를 지정합니다. 이후에는 `updates_only: true`와 함께 이전 `next_cursor`를 `after`로 전달하면 작업 요약과 새 이력만 받습니다. 전체 결과는 `updates_only`를 빼고 조회합니다. |
+| 이력 나눠 받기 | `task_get`은 메시지를 최대 32개씩 반환합니다. `activity_limit`으로 활동 기록 수를 1~500개로 제한할 수 있습니다. `more`가 참이면 다음 커서로 계속 조회합니다. |
+
+예를 들어 task_create를 다음 인수로 호출합니다.
 
 ```json
 {"assistant":"duet","kind":"review","workspace":"/absolute/project","instructions":"Review the latest commit."}
 ```
 
-기본적으로 서버는 origin을 .scv-withduet/duet에 clone하고 그 checkout을 재사용합니다. 새 작업마다 origin을 fetch하고 깨끗한 checkout을 fast-forward합니다. 로컬 변경이 있으면 그대로 두며, 어느 쪽인지 작업 기록에 남습니다. Duet은 작업 중에 git 도구의 fetch 동작으로 origin/*를 갱신할 수 있습니다. fetch는 작업 공간 밖의 영구 bare mirror인 .scv-withduet/mirror.git을 거치므로 새 객체만 받습니다. checkout의 로컬 Git 설정에 기본 core 설정, remote.origin, 브랜치 추적, 사용자 정보 외의 키가 있으면 fetch를 거부합니다. workspace_exact를 true로 지정하면 주어진 디렉터리에서 바로 작업합니다. edit 작업은 그곳의 파일을 수정할 수 있습니다. 명령 실행 권한을 줄 생각이 없다면 DUET_ALLOW_SHELL은 설정하지 마세요.
+기본적으로 서버는 origin을 .scv-withduet/duet에 clone하고 그 checkout을 재사용합니다. 새 작업마다 origin을 fetch하고 깨끗한 checkout을 fast-forward합니다. 로컬 변경이 있으면 그대로 두며, 어느 쪽인지 작업 기록에 남습니다. Duet은 작업 중에 git 도구의 fetch 동작으로 origin/*를 갱신할 수 있습니다. fetch는 작업 공간 밖의 영구 bare mirror인 .scv-withduet/mirror.git을 거치므로 새 객체만 받습니다. checkout의 로컬 Git 설정에 기본 core 설정, remote.origin, 브랜치 추적, 사용자 정보 외의 키가 있으면 fetch를 거부합니다. workspace_exact를 true로 지정하면 주어진 디렉터리에서 바로 작업하며 자동 갱신과 수동 fetch를 모두 건너뜁니다. 이전 작업은 관리 복제본 경로와 최초 갱신 기록이 모두 확인되는 경우에만 fetch를 허용합니다. edit 작업은 그곳의 파일을 수정할 수 있습니다. 명령 실행 권한을 줄 생각이 없다면 DUET_ALLOW_SHELL은 설정하지 마세요.
 
-댓글이 성공하면 wake_delivered가 됩니다. 수락과 결과는 task_get으로 확인합니다. wake_failed가 나오면 인증, 비공개 저장소 접근, PR 상태를 확인하세요. 시간 초과 뒤 중복을 피하려면 task_wake 전에 PR을 확인하세요. 시도는 대상마다 최소 15초 간격을 둡니다. 명시적인 rate-limit 응답에만 한 번 재시도합니다. 시작할 때 저장소나 PR을 만들지 않습니다.
+댓글이 성공하면 wake_delivered가 됩니다. 수락과 결과는 `task_get`으로 확인합니다. `wake_requested_at`, `wake_delivered_at`, `accepted_at`은 각각 알림 요청, 댓글 등록 성공, 최초 수락 시각입니다. 전달 후 5분간 미수락이면 `stale_wake`가 참이 되며 수락 후에는 `delivery_to_claim_ms`로 소요 시간을 확인합니다. wake_failed가 나오면 인증, 비공개 저장소 접근, PR 상태를 확인하세요. 시간 초과 뒤 중복을 피하려면 task_wake 전에 PR을 확인하세요. 시도는 대상마다 최소 15초 간격을 둡니다. 명시적인 rate-limit 응답에만 한 번 재시도합니다. 시작할 때 저장소나 PR을 만들지 않습니다.

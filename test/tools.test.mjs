@@ -433,4 +433,14 @@ test('git fetch refreshes origin refs in the managed project clone', async (t) =
     agent.call('git', { task_id: exact.task_id, action: 'fetch' }),
     /managed clone/,
   )
+  await agent.call('submit_result', { task_id: exact.task_id, summary: 'ok' })
+  const direct = await dev.call('task_create', {
+    assistant: 'duet', kind: 'review', workspace: clone,
+    workspace_exact: true, instructions: 'exact clone',
+  })
+  await agent.call('get_assignment')
+  await assert.rejects(
+    agent.call('git', { task_id: direct.task_id, action: 'fetch' }),
+    /managed clone/,
+  )
 })

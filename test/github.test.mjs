@@ -40,3 +40,18 @@ esac
   assert.equal(readFileSync(join(dir, 'comments'), 'utf8'),
     'scv-call: new work is waiting. Call get_assignment.\n')
 })
+
+test('shutdown interrupts a slow GitHub wake and records the outcome', { timeout: 5000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'duet-gh-'))
+  const path = process.env.PATH
+  t.after(() => {
+    process.env.PATH = path
+    rmSync(dir, { recursive: true })
+  })
+  process.env.PATH = dir
+  writeFileSync(join(dir, 'gh'), '#!/bin/sh\nexec /bin/sleep 6\n', { mode: 0o700 })
+  const tasks = new Tasks(':memory:', github(dir, 'org/inbox#7'))
+  const job = tasks.create(dir, true, 'review', 'wait')
+  await tasks.drain()
+  assert.equal(tasks.get(job.task_id).state, 'wake_failed')
+})

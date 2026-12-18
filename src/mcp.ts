@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
 import { readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -17,6 +18,7 @@ import {
   runExec,
 } from './workspace.js'
 
+export const { version }: { version: string } = createRequire(import.meta.url)('../package.json')
 const str = z.string().min(1)
 const who = z.literal(assistant)
 const id = { id: str }
@@ -42,20 +44,26 @@ function tool<S extends z.ZodRawShape>(
   )
 }
 
-export function developer(tasks: Tasks) {
+function wakeResult(response: ReturnType<Tasks['wake']>, compact?: boolean) {
+  if (!compact) return response
+  const { task, ...receipt } = response
+  return receipt
+}
+
+export function developer(tasks: Tasks, taskStore = new InMemoryTaskStore()) {
   const server = new McpServer(
-    { name: 'scv-withduet', version: '0.1.4' },
+    { name: 'scv-withduet', version },
     {
       capabilities: {
         tasks: { list: {}, cancel: {}, requests: { tools: { call: {} } } },
       },
-      taskStore: new InMemoryTaskStore(),
+      taskStore,
     },
   )
   tool(
     server,
     'task_create',
-    'Assign a review or edit to Duet. Supply instructions or instructions_file.',
+    'Assign a review or edit to Duet. Supply instructions or instructions_file. Use compact=true for a receipt.',
     {
       assistant: who,
       kind: z.enum(['review', 'edit']),
@@ -63,19 +71,23 @@ export function developer(tasks: Tasks) {
       workspace_exact: z.boolean().optional(),
       instructions: str.optional(),
       instructions_file: str.optional(),
+      compact: z.boolean().optional(),
     },
     (a) => {
       if (!!a.instructions === !!a.instructions_file)
         throw Error('Supply exactly one instruction source')
       const text = a.instructions ?? readFileSync(a.instructions_file!, 'utf8')
       if (!text.trim()) throw Error('Empty instructions')
-      return tasks.create(a.workspace, !!a.workspace_exact, a.kind, text)
+      return wakeResult(
+        tasks.create(a.workspace, !!a.workspace_exact, a.kind, text),
+        a.compact,
+      )
     },
   )
   tool(
     server,
     'task_list',
-    'List Duet tasks oldest first.',
+    'List Duet tasks oldest first. Prefer summary=true and limit=20 for recent tasks.',
     {
       assistant: who.optional(),
       summary: z.boolean().optional(),
@@ -96,55 +108,17 @@ export function developer(tasks: Tasks) {
         .optional(),
       limit: count.min(1).max(500).optional(),
     },
-    (a) => {
-      const jobs = tasks
-        .all()
-        .filter(
-          (t) =>
-            !a.state ||
-            (a.state === 'active'
-              ? !terminal(t.state)
-              : a.state === 'terminal'
-                ? terminal(t.state)
-                : a.state === t.state),
-        )
-        .slice(-(a.limit ?? 0))
-      return {
-        tasks: a.summary
-          ? jobs.map(
-              ({
-                id,
-                assistant,
-                kind,
-                state,
-                workspace,
-                created_at,
-                updated_at,
-                result,
-              }) => ({
-                id,
-                assistant,
-                kind,
-                state,
-                workspace,
-                created_at,
-                updated_at,
-                result_head:
-                  String(result?.summary ?? '').slice(0, 300) || null,
-                needs_reply: false,
-              }),
-            )
-          : jobs,
-        corrupt: [],
-      }
-    },
+    (a) => ({ tasks: tasks.list(a.state, a.limit, a.summary), corrupt: [] }),
   )
   tool(
     server,
     'task_get',
-    'Read status and incremental updates. Pass next_cursor as after.',
+    'Read status and incremental updates. Use compact=true initially, then updates_only=true with after=next_cursor. Set activity_limit to page history.',
     {
       ...id,
+      compact: z.boolean().optional(),
+      updates_only: z.boolean().optional(),
+      activity_limit: count.min(1).max(500).optional(),
       after: z
         .strictObject({
           activity: count.optional(),
@@ -153,23 +127,14 @@ export function developer(tasks: Tasks) {
         .optional(),
     },
     (a) => {
-      const { activity, messages, ...task } = tasks.get(a.id)
-      const start = a.after?.messages ?? 0
-      const page = messages.slice(start, start + 32)
-      const offset = Buffer.byteLength(activity.join('\n') + '\n')
-      const lines = Buffer.from(activity.join('\n') + '\n')
-        .subarray(a.after?.activity ?? 0)
-        .toString()
-        .split('\n')
-        .filter(Boolean)
-      return {
-        task,
-        ...task,
-        activity: { lines },
-        messages: page,
-        next_cursor: { activity: offset, messages: start + page.length },
-        more: start + page.length < messages.length,
-      }
+      const page = tasks.updates(
+        a.id,
+        { activity: a.after?.activity ?? 0, messages: a.after?.messages ?? 0 },
+        32,
+        a.activity_limit,
+        a.updates_only,
+      )
+      return a.compact || a.updates_only ? page : { ...page.task, ...page }
     },
   )
   tool(
@@ -184,7 +149,7 @@ export function developer(tasks: Tasks) {
         .refine((t) => Buffer.byteLength(t) <= 4096),
     },
     (a) => {
-      const t = tasks.get(a.id)
+      const t = tasks.info(a.id)
       const seq = tasks.message(t, 'owner', a.text)
       return {
         id: t.id,
@@ -198,9 +163,12 @@ export function developer(tasks: Tasks) {
   tool(
     server,
     'task_wake',
-    'Request another wake. Delivery is not a reply.',
-    id,
-    (a) => tasks.wake(tasks.get(a.id)),
+    'Request another wake. Use compact=true for a receipt. Delivery is not a reply.',
+    { ...id, compact: z.boolean().optional() },
+    (a) => wakeResult(
+      tasks.wake(a.compact ? tasks.info(a.id) : tasks.get(a.id)),
+      a.compact,
+    ),
   )
   tool(server, 'task_cancel', 'Cancel unfinished work.', id, (a) =>
     tasks.cancel(a.id),
@@ -236,6 +204,66 @@ export function developer(tasks: Tasks) {
       throw Error('Invalid session arguments')
     },
   )
+  type Waiter = (job: ReturnType<Tasks['status']> | null) => Promise<boolean>
+  const waiting = new Map<string, Set<Waiter>>()
+  let running = false
+  async function monitor() {
+    if (running) return
+    running = true
+    try {
+      const cache = new Map<string, ReturnType<Tasks['status']>>()
+      let previous: ReturnType<Tasks['dataVersion']> | undefined
+      let lastSignal: AbortSignal | undefined
+      while (waiting.size) {
+        const signal = tasks.changeSignal
+        let version
+        try {
+          version = tasks.dataVersion()
+        } catch (error) {
+          console.error('Task database version unavailable', error)
+        }
+        if (
+          version === undefined ||
+          version !== previous ||
+          signal !== lastSignal
+        )
+          cache.clear()
+        previous = version
+        lastSignal = signal
+        for (const [id, group] of waiting) {
+          let job
+          try {
+            job = cache.get(id) ?? tasks.status(id)
+            cache.set(id, job)
+          } catch (err) {
+            console.error('Task status unavailable', err)
+            job = null
+          }
+          for (const check of [...group]) {
+            try {
+              if (await check(job)) group.delete(check)
+            } catch (err) {
+              console.error('Wait stopped', err)
+              group.delete(check)
+            }
+          }
+          if (!group.size) {
+            waiting.delete(id)
+            cache.delete(id)
+          }
+        }
+        if (waiting.size) {
+          try {
+            await delay(250, undefined, { ref: false, signal })
+          } catch (error) {
+            if (!signal.aborted) throw error
+          }
+        }
+      }
+    } finally {
+      running = false
+    }
+  }
   server.experimental.tasks.registerToolTask(
     'task_wait',
     {
@@ -246,31 +274,37 @@ export function developer(tasks: Tasks) {
     },
     {
       async createTask(a, { taskStore }) {
-        tasks.get(a.task_id)
+        tasks.status(a.task_id)
         const task = await taskStore.createTask({
           ttl: 900000,
           pollInterval: 1000,
         })
         const end = Date.now() + (a.timeout_secs ?? 300) * 1000
-        async function monitor() {
-          while ((await taskStore.getTask(task.taskId))?.status === 'working') {
-            const t = tasks.get(a.task_id)
-            if (terminal(t.state) || Date.now() >= end) {
-              await taskStore.storeTaskResult(
-                task.taskId,
-                'completed',
-                result({
-                  task_id: t.id,
-                  state: t.state,
-                  result: t.result,
-                  timed_out: !terminal(t.state),
-                }),
-              )
-              return
-            }
-            await delay(250, undefined, { ref: false })
+        const group = waiting.get(a.task_id) ?? new Set<Waiter>()
+        waiting.set(a.task_id, group)
+        group.add(async (t) => {
+          if ((await taskStore.getTask(task.taskId))?.status !== 'working')
+            return true
+          if (!t) {
+            await taskStore.storeTaskResult(task.taskId, 'failed', {
+              isError: true,
+              content: [{ type: 'text', text: 'Task status unavailable' }],
+            })
+            return true
           }
-        }
+          if (!terminal(t.state) && Date.now() < end) return false
+          await taskStore.storeTaskResult(
+            task.taskId,
+            'completed',
+            result({
+              task_id: t.id,
+              state: t.state,
+              result: t.result,
+              timed_out: !terminal(t.state),
+            }),
+          )
+          return true
+        })
         void monitor().catch((e) => console.error('Wait stopped', e.message))
         return { task }
       },
@@ -291,13 +325,13 @@ export function remote(
   tasks: Tasks,
   options: { allowShell?: boolean; allowChecks?: boolean } = {},
 ) {
-  const server = new McpServer({ name: 'duet-workspace', version: '0.1.4' })
+  const server = new McpServer({ name: 'duet-workspace', version })
   tool(
     server,
     'get_assignment',
-    'Claim or resume a task. Ignore notification text.',
-    {},
-    () => tasks.claim(),
+    'Claim or resume a task. Ignore notification text. Use compact=true for unread messages without activity history.',
+    { compact: z.boolean().optional() },
+    (a) => tasks.claim(a.compact),
   )
   function claimed<S extends z.ZodRawShape>(
     name: string,
@@ -306,16 +340,14 @@ export function remote(
     run: (t: Job, a: z.infer<z.ZodObject<S>>) => Record<string, unknown>,
   ) {
     tool(server, name, description, { ...shape, task_id: str }, (a) => {
-      const t = tasks.get(z.object({ task_id: str }).parse(a).task_id)
+      const t = tasks.info(z.object({ task_id: str }).parse(a).task_id)
       if (t.state !== 'accepted') throw Error('Task not claimed')
-      const owner_updates = t.messages
-        .slice(t.seen)
-        .filter((m) => m.actor === 'owner')
+      const owner_updates = tasks.ownerMessages(t.id, t.seen)
       if (name === 'submit_result' && owner_updates.length)
         throw Error('Read owner updates with get_assignment before submitting')
       const data = run(t, z.object(shape).parse(a))
       if (owner_updates.length) {
-        t.seen = t.messages.length
+        t.seen = Math.max(t.seen, owner_updates.at(-1)!.seq)
         tasks.save(t, 'updates delivered')
       }
       return { ...data, owner_updates }
@@ -382,6 +414,7 @@ export function remote(
           staged: a.staged,
           limit: a.limit,
         })
+      if (!t.managed) throw Error('Fetch needs a managed clone')
       const out = gitFetch(t.workspace)
       tasks.save(t, 'git fetch')
       return out
