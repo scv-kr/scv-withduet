@@ -27,7 +27,7 @@
   "files": [
     "dist"
   ],
-  "description": "TypeScript MCP server for Duet with private GitHub PR notifications",
+  "description": "TypeScript MCP server bridging Claude Code and Claude Duet",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/scv-kr/scv-withduet.git"
