@@ -1,6 +1,6 @@
 # scv-withduet
 
-[English](README.md) · **한국어**
+**한국어** · [English](README.en.md)
 
 Duet 비서 하나를 위한 독립형 TypeScript MCP 서버입니다. 로컬 클라이언트는 stdio로 연결합니다. Duet은 OAuth PKCE와 Streamable HTTP로 작업 공간 도구에 연결합니다. GitHub에는 고정된 wake 댓글만 오갑니다.
 
