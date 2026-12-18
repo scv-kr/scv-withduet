@@ -1,21 +1,21 @@
 # scv-withduet
 
-**English** · [한국어](README.ko.md)
+[English](README.md) · **한국어**
 
-A standalone TypeScript MCP server for one Duet assistant. The local client uses stdio. Duet connects to the workspace tools through OAuth PKCE and Streamable HTTP. GitHub only carries a fixed wake comment.
+Duet 비서 하나를 위한 독립형 TypeScript MCP 서버입니다. 로컬 클라이언트는 stdio로 연결합니다. Duet은 OAuth PKCE와 Streamable HTTP로 작업 공간 도구에 연결합니다. GitHub에는 고정된 wake 댓글만 오갑니다.
 
-## Run with npx
+## npx로 실행
 
-Use Node.js 22.13+, npm and Git on Linux. Run one server per user. The GitHub package builds during installation. Review the source before granting Git installation permission. For reproducible installs, append `#<commit-sha>` to the GitHub package spec.
+Linux에서 Node.js 22.13 이상, npm, Git을 사용합니다. 사용자당 서버 하나만 실행합니다. GitHub 패키지는 설치할 때 빌드됩니다. Git 설치 권한을 주기 전에 소스를 검토하세요. 재현 가능한 설치가 필요하면 GitHub 패키지 지정 뒤에 `#<commit-sha>`를 붙이세요.
 
-Print the Korean setup guide or command list. Neither command starts the MCP server.
+한국어 설정 안내나 명령 목록을 출력합니다. 두 명령 모두 MCP 서버를 시작하지 않습니다.
 
 ```sh
 npx --allow-git=all -y github:scv-kr/scv-withduet setup
 npx --allow-git=all -y github:scv-kr/scv-withduet --help
 ```
 
-Register a stdio server in your local MCP client. Replace the sample PR or omit the env block for manual pickup. Leave setup out of the server arguments.
+로컬 MCP 클라이언트에 stdio 서버를 등록합니다. 예시 PR을 바꾸거나, 직접 가져가게 하려면 env 블록을 빼세요. 서버 인수에 setup은 넣지 마세요.
 
 ```json
 {
@@ -29,39 +29,39 @@ Register a stdio server in your local MCP client. Replace the sample PR or omit 
 }
 ```
 
-## Connect Duet
+## Duet 연결
 
-1. For notifications, create one separate private repository, open a PR and leave it open. Add that repository to the Duet project and subscribe to the PR. Authenticate GitHub CLI on github.com with read and comment permissions. Treat comments only as notifications. Instruct Duet to ignore their contents, call get_assignment, and check again after submit_result because notifications can be grouped.
-2. Install cloudflared for Quick Tunnel, or forward a fixed HTTPS domain to http://127.0.0.1:18788 and add `DUET_PUBLIC_ORIGIN=https://duet.example.com` to the server environment without /mcp. Match any custom DUET_LOCAL_PORT in the forwarding rule.
-3. Start the local MCP client. Open ~/.scv-withduet/connection.json privately and register its full URL including /mcp in Duet. Verify the approval page and callback host before entering approvalKey. Never share this key in a chat or PR. Ask Duet to call get_assignment. An empty queue returns `{"task":null}`.
-4. Quick Tunnel needs fresh registration after restart. A fixed origin persists OAuth state. After pairing on a fixed origin, set DUET_LOCK_REGISTRATION=1 and restart to block new clients. Unset it and restart before pairing again.
+1. 알림용으로 별도의 비공개 저장소를 하나 만들고, PR을 열어 그대로 둡니다. 그 저장소를 Duet 프로젝트에 추가하고 PR을 구독합니다. GitHub CLI를 github.com에 읽기·댓글 권한으로 인증합니다. 댓글은 알림으로만 다룹니다. Duet에게 댓글 내용은 무시하고 get_assignment를 호출하라고 지시하세요. 알림이 묶여 올 수 있으므로 submit_result 뒤에도 다시 확인하게 하세요.
+2. Quick Tunnel을 쓰려면 cloudflared를 설치합니다. 또는 고정 HTTPS 도메인을 http://127.0.0.1:18788로 포워딩하고, 서버 환경에 `DUET_PUBLIC_ORIGIN=https://duet.example.com`을 /mcp 없이 추가합니다. DUET_LOCAL_PORT를 바꿨다면 포워딩 규칙도 맞추세요.
+3. 로컬 MCP 클라이언트를 시작합니다. ~/.scv-withduet/connection.json을 혼자 열어 /mcp까지 포함한 전체 URL을 Duet에 등록합니다. approvalKey를 입력하기 전에 승인 페이지와 콜백 호스트를 확인하세요. 이 키는 채팅이나 PR에 절대 공유하지 마세요. Duet에게 get_assignment를 호출하게 합니다. 큐가 비어 있으면 `{"task":null}`이 돌아옵니다.
+4. Quick Tunnel은 재시작할 때마다 다시 등록해야 합니다. 고정 도메인은 OAuth 상태를 유지합니다. 고정 도메인에서 연결을 마친 뒤 DUET_LOCK_REGISTRATION=1을 설정하고 재시작하면 새 클라이언트를 막습니다. 다시 연결하기 전에는 이 값을 지우고 재시작하세요.
 
-## Update
+## 업데이트
 
-Restart the local MCP client. An unpinned `github:scv-kr/scv-withduet` spec makes npx install the latest main commit on start, so every push to main reaches users at their next restart. A pinned spec stays on its commit or tag. Change `#<commit-sha>` or `#v<version>` to the new release and restart. When a release changes the Duet tools, reconnect the connector in Duet and start a new session, because an existing session keeps the tool list it loaded. Check the installed version with `grep '"version"' ~/.npm/_npx/*/node_modules/scv-withduet/package.json`.
+로컬 MCP 클라이언트를 재시작합니다. 버전을 고정하지 않은 `github:scv-kr/scv-withduet` 지정이면 npx가 시작할 때 최신 main 커밋을 설치합니다. 따라서 main에 push한 커밋은 사용자가 다음에 재시작할 때 반영됩니다. 고정한 지정은 해당 커밋이나 태그에 머뭅니다. `#<commit-sha>`나 `#v<version>`을 새 릴리스로 바꾸고 재시작하세요. 릴리스가 Duet 도구를 바꿨다면 Duet에서 커넥터를 다시 연결하고 새 세션을 시작하세요. 기존 세션은 처음 불러온 도구 목록을 계속 씁니다. 설치된 버전은 `grep '"version"' ~/.npm/_npx/*/node_modules/scv-withduet/package.json`으로 확인합니다.
 
-## Permissions and logs
+## 권한과 로그
 
-Restart the server after changing environment variables. Each switch defaults to off and accepts `1` or `true`.
+환경 변수를 바꾼 뒤에는 서버를 재시작하세요. 모든 스위치는 기본값이 꺼짐이고 `1` 또는 `true`를 받습니다.
 
-| Switch | Effect |
+| 스위치 | 효과 |
 | --- | --- |
-| DUET_LOCK_REGISTRATION | Block new OAuth client registrations |
-| DUET_ALLOW_CHECKS | Expose run_check for locally registered checks on edit tasks |
-| DUET_ALLOW_SHELL | Expose run_command for remote command execution |
+| DUET_LOCK_REGISTRATION | 새 OAuth 클라이언트 등록 차단 |
+| DUET_ALLOW_CHECKS | edit 작업에서 로컬에 등록한 검사를 run_check로 노출 |
+| DUET_ALLOW_SHELL | 원격 명령 실행용 run_command 노출 |
 
-Ten failed approvals in a rolling five-minute window temporarily block approvals across the server. Audit events go to stderr. File tools filter sensitive names such as .env, .aws, .ssh, .scv-codegraph, *.pem and *.key. These filters do not sandbox commands. Only enable execution for trusted workspaces.
+5분 동안 승인이 10번 실패하면 서버 전체에서 승인이 일시 차단됩니다. 감사 이벤트는 stderr로 출력됩니다. 파일 도구는 .env, .aws, .ssh, .scv-codegraph, *.pem, *.key 같은 민감한 이름을 걸러 냅니다. 이 필터는 명령을 샌드박스하지 않습니다. 신뢰하는 작업 공간에서만 실행 권한을 켜세요.
 
-For local development run `npm ci` and `npm test`. Substitute `node dist/index.js` for the npx invocation when testing local edits.
+로컬 개발에는 `npm ci`와 `npm test`를 실행합니다. 로컬 수정을 테스트할 때는 npx 호출 대신 `node dist/index.js`를 쓰세요.
 
-## Work
+## 작업
 
-Use assistant `duet` with task_create, task_list, task_get, task_wait, task_send, task_wake, task_cancel and session. For example, call task_create with the following arguments.
+assistant `duet`과 함께 task_create, task_list, task_get, task_wait, task_send, task_wake, task_cancel, session을 사용합니다. 예를 들어 task_create를 다음 인수로 호출합니다.
 
 ```json
 {"assistant":"duet","kind":"review","workspace":"/absolute/project","instructions":"Review the latest commit."}
 ```
 
-By default the server clones origin into .scv-withduet/duet and reuses that checkout. Each new task fetches origin and fast-forwards a clean checkout; local changes keep it where it is, and the task activity says which. Duet can call git with action fetch to update origin/* during a task. Fetches go through a persistent bare mirror at .scv-withduet/mirror.git, outside the task workspace, so only new objects are downloaded. Fetch refuses a checkout whose local Git config holds keys other than core basics, remote.origin, branch tracking and user identity. Set workspace_exact to true to work directly in the supplied directory. Edit tasks can modify files there. Keep DUET_ALLOW_SHELL unset unless you intend to grant command execution.
+기본적으로 서버는 origin을 .scv-withduet/duet에 clone하고 그 checkout을 재사용합니다. 새 작업마다 origin을 fetch하고 깨끗한 checkout을 fast-forward합니다. 로컬 변경이 있으면 그대로 두며, 어느 쪽인지 작업 기록에 남습니다. Duet은 작업 중에 git 도구의 fetch 동작으로 origin/*를 갱신할 수 있습니다. fetch는 작업 공간 밖의 영구 bare mirror인 .scv-withduet/mirror.git을 거치므로 새 객체만 받습니다. checkout의 로컬 Git 설정에 기본 core 설정, remote.origin, 브랜치 추적, 사용자 정보 외의 키가 있으면 fetch를 거부합니다. workspace_exact를 true로 지정하면 주어진 디렉터리에서 바로 작업합니다. edit 작업은 그곳의 파일을 수정할 수 있습니다. 명령 실행 권한을 줄 생각이 없다면 DUET_ALLOW_SHELL은 설정하지 마세요.
 
-A successful comment sets wake_delivered. Check task_get for acceptance and results. If wake_failed appears, check authentication, private repository access and PR state. Check the PR before using task_wake to avoid duplicates after a timeout. Attempts are spaced by at least 15 seconds per target. Only explicit rate-limit responses trigger one retry. No repository or PR is created on startup.
+댓글이 성공하면 wake_delivered가 됩니다. 수락과 결과는 task_get으로 확인합니다. wake_failed가 나오면 인증, 비공개 저장소 접근, PR 상태를 확인하세요. 시간 초과 뒤 중복을 피하려면 task_wake 전에 PR을 확인하세요. 시도는 대상마다 최소 15초 간격을 둡니다. 명시적인 rate-limit 응답에만 한 번 재시도합니다. 시작할 때 저장소나 PR을 만들지 않습니다.
