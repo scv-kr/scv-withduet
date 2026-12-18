@@ -44,7 +44,7 @@ function tool<S extends z.ZodRawShape>(
 
 export function developer(tasks: Tasks) {
   const server = new McpServer(
-    { name: 'scv-withduet', version: '0.1.2' },
+    { name: 'scv-withduet', version: '0.1.3' },
     {
       capabilities: {
         tasks: { list: {}, cancel: {}, requests: { tools: { call: {} } } },
@@ -291,7 +291,7 @@ export function remote(
   tasks: Tasks,
   options: { allowShell?: boolean; allowChecks?: boolean } = {},
 ) {
-  const server = new McpServer({ name: 'duet-workspace', version: '0.1.2' })
+  const server = new McpServer({ name: 'duet-workspace', version: '0.1.3' })
   tool(
     server,
     'get_assignment',
