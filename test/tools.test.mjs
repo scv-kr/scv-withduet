@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import {
   mkdirSync,
   existsSync,
+  readdirSync,
   mkdtempSync,
   rmSync,
   symlinkSync,
@@ -298,4 +299,127 @@ test('HTTP security: lockRegistration, approve rate limit, and audit logs', asyn
   assert.equal(unauth.status, 401)
   assert.ok(logs.some((l) => l.includes('mcp.auth_failed status=401')))
   assert.ok(!logs.some((l) => l.includes('secret-key')))
+})
+
+test('git fetch refreshes origin refs in the managed project clone', async (t) => {
+  const root = scratch(t)
+  const run = (cwd, ...args) =>
+    execFileSync('git', args, { cwd, stdio: 'pipe', encoding: 'utf8' }).trim()
+  const id = ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid']
+  const origin = join(root, 'origin.git')
+  const project = join(root, 'project')
+  run(root, 'init', '-q', '--bare', '-b', 'main', origin)
+  run(root, 'clone', '-q', origin, project)
+  writeFileSync(join(project, 'README.md'), 'v1\n')
+  run(project, 'add', 'README.md')
+  run(project, ...id, 'commit', '-qm', 'v1')
+  run(project, 'push', '-q', 'origin', 'main')
+
+  const tasks = new Tasks(join(root, 'tasks.sqlite'))
+  const dev = await connect(t, developer(tasks))
+  const agent = await connect(t, remote(tasks))
+  const created = await dev.call('task_create', {
+    assistant: 'duet',
+    kind: 'review',
+    workspace: project,
+    instructions: 'review latest',
+  })
+  const clone = join(project, '.scv-withduet', 'duet')
+  assert.equal(created.task.workspace, clone)
+  assert.equal((await agent.call('get_assignment')).task.id, created.task_id)
+
+  writeFileSync(join(project, 'README.md'), 'v2\n')
+  run(project, ...id, 'commit', '-qam', 'v2')
+  run(project, 'push', '-q', 'origin', 'main')
+  const v2 = run(project, 'rev-parse', 'HEAD')
+
+  await agent.call('git', { task_id: created.task_id, action: 'fetch' })
+  assert.equal(run(clone, 'rev-parse', 'refs/remotes/origin/main'), v2)
+  assert.notEqual(run(clone, 'rev-parse', 'HEAD'), v2)
+  const status = await agent.call('git', {
+    task_id: created.task_id,
+    action: 'status',
+  })
+  assert.match(status.output, /behind 1/)
+
+  const elsewhere = join(root, 'elsewhere.git')
+  run(root, 'init', '-q', '--bare', '-b', 'main', elsewhere)
+  run(clone, 'config', '--local', `url.${elsewhere}.insteadOf`, origin)
+  await assert.rejects(
+    agent.call('git', { task_id: created.task_id, action: 'fetch' }),
+    /Untrusted clone config: url\./,
+  )
+  run(clone, 'config', '--local', '--unset', `url.${elsewhere}.insteadOf`)
+  run(clone, 'config', '--local', 'core.sshCommand', 'touch pwned')
+  await assert.rejects(
+    agent.call('git', { task_id: created.task_id, action: 'fetch' }),
+    /Untrusted clone config: core\.sshcommand/,
+  )
+  await assert.rejects(
+    agent.call('git', { task_id: created.task_id, action: 'status' }),
+    /Untrusted clone config: core\.sshcommand/,
+  )
+  run(clone, 'config', '--local', '--unset', 'core.sshCommand')
+  await agent.call('git', { task_id: created.task_id, action: 'fetch' })
+  assert.deepEqual(
+    readdirSync(join(project, '.scv-withduet')).sort(),
+    ['.gitignore', 'duet'],
+  )
+
+  run(clone, 'remote', 'set-url', 'origin', elsewhere)
+  await assert.rejects(
+    agent.call('git', { task_id: created.task_id, action: 'fetch' }),
+    /origin mismatch/,
+  )
+  run(clone, 'remote', 'set-url', 'origin', origin)
+  await agent.call('submit_result', { task_id: created.task_id, summary: 'ok' })
+
+  // A new task fast-forwards a clean clone to its upstream.
+  writeFileSync(join(project, 'README.md'), 'v3\n')
+  run(project, ...id, 'commit', '-qam', 'v3')
+  run(project, 'push', '-q', 'origin', 'main')
+  const v3 = run(project, 'rev-parse', 'HEAD')
+  const next = await dev.call('task_create', {
+    assistant: 'duet',
+    kind: 'edit',
+    workspace: project,
+    instructions: 'next',
+  })
+  assert.equal(run(clone, 'rev-parse', 'HEAD'), v3)
+  assert.ok(next.task.activity.some((l) => l.includes('clone updated')))
+  await agent.call('get_assignment')
+  await agent.call('write_file', {
+    task_id: next.task_id,
+    path: 'README.md',
+    content: 'local edit\n',
+  })
+  await agent.call('submit_result', { task_id: next.task_id, summary: 'ok' })
+
+  // Local changes keep the clone where it is.
+  writeFileSync(join(project, 'README.md'), 'v4\n')
+  run(project, ...id, 'commit', '-qam', 'v4')
+  run(project, 'push', '-q', 'origin', 'main')
+  const kept = await dev.call('task_create', {
+    assistant: 'duet',
+    kind: 'review',
+    workspace: project,
+    instructions: 'kept',
+  })
+  assert.equal(run(clone, 'rev-parse', 'HEAD'), v3)
+  assert.ok(kept.task.activity.some((l) => l.includes('local changes')))
+  await agent.call('get_assignment')
+  await agent.call('submit_result', { task_id: kept.task_id, summary: 'ok' })
+
+  const exact = await dev.call('task_create', {
+    assistant: 'duet',
+    kind: 'review',
+    workspace: project,
+    workspace_exact: true,
+    instructions: 'exact',
+  })
+  await agent.call('get_assignment')
+  await assert.rejects(
+    agent.call('git', { task_id: exact.task_id, action: 'fetch' }),
+    /managed clone/,
+  )
 })

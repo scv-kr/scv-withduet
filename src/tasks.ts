@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { workspace } from './workspace.js'
+import { workspace, isManagedClone, syncClone } from './workspace.js'
 
 const now = () => new Date().toISOString()
 export const terminal = (state: string) =>
@@ -85,10 +85,12 @@ export class Tasks {
     instructions: string,
     session = false,
   ) {
+    const dir = workspace(path, exact)
+    const note = !exact && isManagedClone(dir) ? syncClone(dir) : null
     const t: Job = {
       id: randomUUID(),
       assistant,
-      workspace: workspace(path, exact),
+      workspace: dir,
       kind,
       instructions,
       session,
@@ -98,7 +100,7 @@ export class Tasks {
       state: 'created',
       result: null,
       messages: [],
-      activity: [],
+      activity: note ? [now() + ' ' + note] : [],
       seen: 0,
     }
     return this.wake(t)

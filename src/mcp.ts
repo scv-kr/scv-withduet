@@ -12,6 +12,7 @@ import {
   globFiles,
   searchFiles,
   gitInfo,
+  gitFetch,
   currentBranch,
   runExec,
 } from './workspace.js'
@@ -367,19 +368,24 @@ export function remote(
   )
   claimed(
     'git',
-    'Inspect workspace git status, diff, or log (read-only).',
+    'Inspect workspace git status, diff, or log. In a managed clone, fetch updates origin/* from the project origin without touching the working tree.',
     {
-      action: z.enum(['status', 'diff', 'log']),
+      action: z.enum(['status', 'diff', 'log', 'fetch']),
       path: str.optional(),
       staged: z.boolean().optional(),
       limit: count.min(1).max(50).optional(),
     },
-    (t, a) =>
-      gitInfo(t.workspace, a.action, {
-        path: a.path,
-        staged: a.staged,
-        limit: a.limit,
-      }),
+    (t, a) => {
+      if (a.action !== 'fetch')
+        return gitInfo(t.workspace, a.action, {
+          path: a.path,
+          staged: a.staged,
+          limit: a.limit,
+        })
+      const out = gitFetch(t.workspace)
+      tasks.save(t, 'git fetch')
+      return out
+    },
   )
   if (options.allowChecks) {
     claimed(

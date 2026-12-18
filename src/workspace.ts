@@ -9,6 +9,7 @@ import {
   renameSync,
   writeFileSync,
   mkdtempSync,
+  rmSync,
 } from 'node:fs'
 import { join, resolve, dirname, basename, relative } from 'node:path'
 import { homedir } from 'node:os'
@@ -26,28 +27,8 @@ export function workspace(path: string, exact: boolean) {
   )
     throw Error('Select a project directory')
   if (exact) return cwd
-  const git = (...args: string[]) =>
-    execFileSync('git', args, {
-      cwd,
-      encoding: 'utf8',
-      timeout: 120000,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-      stdio: 'pipe',
-    }).trim()
-  const root = git('rev-parse', '--show-toplevel')
-  if (root === homedir() || root === '/')
-    throw Error('Select a project repository')
-  const origin = git('remote', 'get-url', 'origin')
-  if (
-    !origin ||
-    origin.startsWith('-') ||
-    origin.includes('::') ||
-    /^https?:\/\/[^/]*@/.test(origin)
-  )
-    throw Error('Invalid origin')
-  const source = /^(https?:\/\/|ssh:\/\/|git@)/.test(origin)
-    ? origin
-    : resolve(root, origin)
+  const git = (...args: string[]) => gitText(cwd, args)
+  const { root, source } = projectOrigin(cwd)
   const parent = join(root, '.scv-withduet')
   if (!existsSync(parent)) mkdirSync(parent)
   if (!lstatSync(parent).isDirectory()) throw Error('Invalid checkout parent')
@@ -64,6 +45,150 @@ export function workspace(path: string, exact: boolean) {
   if (!lstatSync(join(target, '.git')).isDirectory())
     throw Error('Invalid checkout')
   return target
+}
+
+function gitText(cwd: string, args: string[]) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    timeout: 120000,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    stdio: 'pipe',
+  }).trim()
+}
+
+// The project's origin, resolved to an absolute path when local. This is the
+// trusted source for the managed clone; the clone's own config is not.
+function projectOrigin(project: string) {
+  const root = gitText(project, ['rev-parse', '--show-toplevel'])
+  if (root === homedir() || root === '/')
+    throw Error('Select a project repository')
+  const origin = gitText(project, ['remote', 'get-url', 'origin'])
+  if (
+    !origin ||
+    origin.startsWith('-') ||
+    origin.includes('::') ||
+    /^https?:\/\/[^/]*@/.test(origin)
+  )
+    throw Error('Invalid origin')
+  const source = /^(https?:\/\/|ssh:\/\/|git@)/.test(origin)
+    ? origin
+    : resolve(root, origin)
+  return { root, source }
+}
+
+// Keys the clone may carry in its local config. Anything else (url.*,
+// core.sshCommand, include.*, credential.*, hooks, filters) is refused, since
+// only code execution in the workspace could have added it.
+const CLONE_CONFIG =
+  /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)|remote\.origin\.(url|fetch)|branch\.[^\s]+\.(remote|merge)|user\.(name|email))$/
+
+// Command-line settings for every fetch: only file, https and ssh transports,
+// and none of the hooks or background work that could run configured commands.
+const FETCH_CONFIG = [
+  'protocol.allow=never',
+  'protocol.file.allow=always',
+  'protocol.https.allow=always',
+  'protocol.ssh.allow=always',
+  'core.fsmonitor=false',
+  'core.hooksPath=/dev/null',
+  'core.alternateRefsCommand=',
+  'gc.auto=0',
+  'maintenance.auto=false',
+  'fetch.writeCommitGraph=false',
+].flatMap((c) => ['-c', c])
+
+function gitRun(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}) {
+  const res = spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    timeout: 120000,
+    maxBuffer: 1024 * 1024,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env },
+  })
+  if (res.error) throw res.error
+  if (res.status !== 0)
+    throw Error((res.stderr || res.stdout || 'git failed').trim())
+  return (res.stderr ?? '') + (res.stdout ?? '')
+}
+
+export function isManagedClone(dir: string) {
+  return basename(dir) === 'duet' && basename(dirname(dir)) === '.scv-withduet'
+}
+
+// Refuse a managed clone whose local config holds keys outside CLONE_CONFIG.
+// Owner checkouts (workspace_exact) keep the owner's config as is.
+function checkCloneConfig(clone: string) {
+  const bad = gitRun(clone, ['config', '--local', '--name-only', '--list'])
+    .split('\n')
+    .filter(Boolean)
+    .find((k) => !CLONE_CONFIG.test(k))
+  if (bad) throw Error('Untrusted clone config: ' + bad)
+}
+
+// Bring an existing managed clone up to date for a new task: fetch, then
+// fast-forward the current branch when the tree is clean. Never fails task
+// creation; the returned note goes to the task activity.
+export function syncClone(clone: string): string {
+  try {
+    gitFetch(clone)
+    if (gitRun(clone, ['-c', 'core.fsmonitor=false', 'status', '--porcelain']).trim())
+      return 'clone kept: local changes'
+    try {
+      gitRun(clone, ['rev-parse', '--abbrev-ref', '@{u}'])
+    } catch {
+      return 'clone kept: no upstream'
+    }
+    const before = gitText(clone, ['rev-parse', 'HEAD'])
+    try {
+      gitRun(clone, [...FETCH_CONFIG, 'merge', '--ff-only', '-q', '@{u}'])
+    } catch {
+      return 'clone kept: not a fast-forward'
+    }
+    const after = gitText(clone, ['rev-parse', 'HEAD'])
+    return before === after
+      ? 'clone up to date ' + after.slice(0, 7)
+      : `clone updated ${before.slice(0, 7)}..${after.slice(0, 7)}`
+  } catch (e) {
+    return 'clone not updated: ' + String((e as Error).message).split('\n')[0]
+  }
+}
+
+// Update refs/remotes/origin/* of the managed clone from the project's origin.
+// The origin is fetched into a fresh bare repository that has no workspace
+// config, and the clone then takes the refs from that local path. The working
+// tree and local branches are left untouched.
+export function gitFetch(clone: string) {
+  const parent = dirname(clone)
+  if (!isManagedClone(clone))
+    throw Error(
+      'Fetch needs a managed clone; workspace_exact tasks use the owner checkout',
+    )
+  const { source } = projectOrigin(dirname(parent))
+  checkCloneConfig(clone)
+  if (gitText(clone, ['config', '--local', 'remote.origin.url']) !== source)
+    throw Error('Checkout origin mismatch')
+  const mirror = mkdtempSync(join(parent, 'fetch-'))
+  try {
+    gitRun(parent, ['init', '-q', '--bare', '--', mirror])
+    const output = gitRun(mirror, [
+      ...FETCH_CONFIG,
+      'fetch', '--no-tags', '--prune', '--',
+      source, '+refs/heads/*:refs/remotes/origin/*',
+    ])
+    gitRun(
+      clone,
+      [
+        ...FETCH_CONFIG,
+        'fetch', '--no-tags', '--prune', '--no-write-fetch-head', '--',
+        mirror, '+refs/remotes/origin/*:refs/remotes/origin/*',
+      ],
+      { GIT_PROTOCOL_FROM_USER: '0' },
+    )
+    return { action: 'fetch' as const, output: clip(output) }
+  } finally {
+    rmSync(mirror, { recursive: true, force: true })
+  }
 }
 
 const RESTRICTED_NAME =
@@ -235,11 +360,12 @@ export function gitInfo(
   action: 'status' | 'diff' | 'log',
   opts: { path?: string; staged?: boolean; limit?: number } = {},
 ) {
-  const args = ['-c', 'core.fsmonitor=false']
+  if (isManagedClone(root)) checkCloneConfig(root)
+  const args = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']
   if (action === 'status') {
     args.push('status', '--short', '--branch')
   } else if (action === 'diff') {
-    args.push('diff')
+    args.push('diff', '--no-ext-diff', '--no-textconv')
     if (opts.staged) args.push('--staged')
   } else {
     const n = Math.min(Math.max(opts.limit ?? 10, 1), 50)
